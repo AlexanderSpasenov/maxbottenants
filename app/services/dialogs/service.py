@@ -1626,12 +1626,28 @@ class DialogService:
         if master is None:
             self.db.commit()
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Специалист не найден."}]
-        if booking.slot_start and booking.slot_end:
-            conflict = self.bookings.has_conflicting_booking(tenant_id=booking.tenant_id, master_id=master_id, slot_start=booking.slot_start, slot_end=booking.slot_end, exclude_booking_id=booking.id)
+        # compute busy window for unassigned request-only bookings
+        slot_start, slot_end, service_end_at = booking.slot_start, booking.slot_end, booking.service_end_at
+        if (slot_start is None or slot_end is None) and booking.preferred_date and booking.preferred_time_range and booking.duration_snapshot:
+            ctx = {
+                "preferred_date": booking.preferred_date,
+                "preferred_time_range": booking.preferred_time_range,
+                "duration_snapshot": booking.duration_snapshot,
+                "buffer_minutes": booking.buffer_minutes_snapshot or 0,
+            }
+            slot_start, slot_end = self._booking_window(tenant, ctx)
+            if slot_start and booking.duration_snapshot:
+                from datetime import timedelta
+                service_end_at = slot_start + timedelta(minutes=int(booking.duration_snapshot))
+        if slot_start and slot_end:
+            conflict = self.bookings.has_conflicting_booking(tenant_id=booking.tenant_id, master_id=master_id, slot_start=slot_start, slot_end=slot_end, exclude_booking_id=booking.id)
             if conflict:
                 self.db.commit()
                 return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Нельзя подтвердить: у выбранного специалиста конфликтующая запись.", "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]}]
         booking.master_id = master_id
+        if slot_start: booking.slot_start = slot_start
+        if slot_end: booking.slot_end = slot_end
+        if service_end_at: booking.service_end_at = service_end_at
         self.db.add(booking)
         self.db.flush()
         return self._owner_change_booking_status(chat_id, max_user_id, "owner:confirm", booking_id_raw)
