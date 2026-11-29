@@ -384,16 +384,15 @@ class DialogService:
         rows.append([("Другая дата", "date:manual")])
         return rows
 
-    @staticmethod
-    def _time_rows(tenant_tz: str, preferred_date: str | None = None) -> list[list[tuple[str, str]]]:
+    def _time_rows(self, tenant_tz: str, preferred_date: str | None = None, *, tenant=None, ctx: dict | None = None) -> list[list[tuple[str, str]]]:
         from zoneinfo import ZoneInfo
-        from datetime import datetime, timedelta
+        from datetime import datetime as dt, timedelta
         tz = ZoneInfo(tenant_tz or "Europe/Moscow")
         now = datetime.now(tz)
         selected = None
         if preferred_date:
             try:
-                selected = datetime.strptime(preferred_date, "%Y-%m-%d").date()
+                selected = dt.strptime(preferred_date, "%Y-%m-%d").date()
             except Exception:
                 selected = None
         today = now.date()
@@ -408,6 +407,13 @@ class DialogService:
                     if candidate <= now:
                         continue
                 label = f"{hour:02d}:{minute:02d}"
+                if tenant is not None and ctx and ctx.get("master_id") and selected:
+                    probe = {**ctx, "preferred_date": selected.isoformat(), "preferred_time_range": label}
+                    ws, we = self._booking_window(tenant, probe)
+                    if ws and we:
+                        master_uuid = uuid.UUID(ctx["master_id"])
+                        if self.bookings.has_conflicting_booking(tenant_id=tenant.id, master_id=master_uuid, slot_start=ws, slot_end=we) or not self._master_window_available(tenant, master_uuid, ws, we):
+                            continue
                 row.append((label, label))
                 if len(row) == 3:
                     rows.append(row)
@@ -415,7 +421,7 @@ class DialogService:
         if row:
             rows.append(row)
         if not rows:
-            rows = [[("Нет доступного времени сегодня", "date:back")]]
+            rows = [[("Нет доступного времени", "date:back")]]
         rows.append([("Другое время", "time:manual"), ("Другая дата", "date:back")])
         return rows
 
@@ -600,7 +606,7 @@ class DialogService:
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
                 "text": f"Выберите время на {dt.strptime(normalized, '%Y-%m-%d').strftime('%d.%m.%Y')}:",
-                "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), normalized))],
+                "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), normalized, tenant=tenant, ctx=ctx))],
             }]
         if step == sm.ENTER_TIME:
             if text == "date:back":
@@ -618,7 +624,7 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Введите удобное время в формате HH:MM или HH:MM-HH:MM (например 12:30 или 12:30-14:00).",
-                    "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), ctx.get("preferred_date")))],
+                    "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), ctx.get("preferred_date"), tenant=tenant, ctx=ctx))],
                 }]
             normalized = self._normalize_time_range(text)
             if not normalized:
@@ -626,7 +632,7 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Неверное время. Выберите кнопку или введите HH:MM / HH:MM-HH:MM.",
-                    "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), ctx.get("preferred_date")))],
+                    "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), ctx.get("preferred_date"), tenant=tenant, ctx=ctx))],
                 }]
             # block past time for today
             from zoneinfo import ZoneInfo
@@ -643,10 +649,25 @@ class DialogService:
                         return [{
                             "chat_id": chat_id, "user_id": max_user_id,
                             "text": "Это время уже прошло. Выберите другое время.",
-                            "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), pref_date))],
+                            "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), pref_date, tenant=tenant, ctx=ctx))],
                         }]
                 except Exception:
                     pass
+            # block master closures/schedule for request-only/manual time selection
+            if ctx.get("master_id") and pref_date:
+                probe = {**ctx, "preferred_time_range": normalized}
+                ws, we = self._booking_window(tenant, probe)
+                if ws and we:
+                    master_uuid = uuid.UUID(ctx["master_id"])
+                    conflict = self.bookings.has_conflicting_booking(tenant_id=tenant.id, master_id=master_uuid, slot_start=ws, slot_end=we)
+                    if conflict or not self._master_window_available(tenant, master_uuid, ws, we):
+                        self.db.commit()
+                        msg = "Это время недоступно у выбранного мастера (закрыто или занято). Выберите другое время."
+                        return [{
+                            "chat_id": chat_id, "user_id": max_user_id,
+                            "text": msg,
+                            "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), pref_date, tenant=tenant, ctx=ctx))],
+                        }]
             ctx["preferred_time_range"] = normalized
             session.current_step = sm.ENTER_NAME
             session.context = ctx
