@@ -72,6 +72,8 @@ class DialogService:
             tenant = self._resolve_tenant(session)
             if tenant and tenant.status == "active":
                 member = self.members.get_by_tenant_user(tenant.id, max_user_id)
+                if member and member.role in {"owner", "admin"} and member.onboarding_shown_at is None:
+                    return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
                 self.sessions.upsert(
                     chat_id=chat_id,
                     max_user_id=max_user_id,
@@ -142,6 +144,8 @@ class DialogService:
         current = self._resolve_tenant(session)
         if current is not None and current.status == "active":
             member = self.members.get_by_tenant_user(current.id, max_user_id)
+            if member and member.role in {"owner", "admin"} and member.onboarding_shown_at is None:
+                return [self._owner_onboarding_message(chat_id, max_user_id, current, member)]
             self.sessions.upsert(
                 chat_id=chat_id,
                 max_user_id=max_user_id,
@@ -285,6 +289,32 @@ class DialogService:
         self.db.commit()
         return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите город (например: Москва, Казань, Екатеринбург):"}]
 
+    def _owner_onboarding_text(self, tenant_name: str) -> str:
+        return (
+            f"Исполнитель услуги «{tenant_name}» зарегистрирован.\n\n"
+            "Чтобы клиенты могли записываться, настройте:\n"
+            "• специалистов — добавьте их и укажите график работы;\n"
+            "• услуги — добавьте услуги, которые оказывают специалисты, и привяжите услуги к специалистам.\n\n"
+            "Начните с раздела «Услуги и специалисты»."
+        )
+
+    def _owner_onboarding_message(self, chat_id: int, max_user_id: int, tenant, member) -> dict[str, Any]:
+        self.members.mark_onboarding_shown(member)
+        self.sessions.upsert(
+            chat_id=chat_id,
+            max_user_id=max_user_id,
+            current_tenant_id=tenant.id,
+            current_step=sm.MENU,
+            context={"tenant_slug": tenant.slug, "role": "owner"},
+        )
+        self.db.commit()
+        return {
+            "chat_id": chat_id,
+            "user_id": max_user_id,
+            "text": self._owner_onboarding_text(tenant.display_name),
+            "attachments": [self._kb([[("Услуги и специалисты", "owner:catalog")], [("Ссылка для клиента", "owner:copy_link")], [("Меню", "/menu")]])],
+        }
+
     def _handle_register_salon_city(self, session, chat_id: int, max_user_id: int, text: str):
         city = (text or "").strip()
         if len(city) < 2:
@@ -293,26 +323,8 @@ class DialogService:
         name = str((session.context or {}).get("register_name") or "").strip() or f"Исполнитель услуги {max_user_id}"
         tz = self._city_timezone(city)
         tenant = self.tenants.create_with_unique_slug(display_name=name, timezone=tz)
-        self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
-        self.sessions.upsert(
-            chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id,
-            current_step=sm.MENU,
-            context={"tenant_slug": tenant.slug, "role": "owner"},
-        )
-        self.db.commit()
-        return [{
-            "chat_id": chat_id,
-            "user_id": max_user_id,
-            "text": (
-                f"Исполнитель услуги «{tenant.display_name}» создан.\n\n"
-                "Чтобы клиенты могли записываться:\n"
-                "• добавьте услуги;\n"
-                "• добавьте специалистов;\n"
-                "• укажите график работы специалистов и привяжите специалистов к услугам.\n\n"
-                "Сделать это можно в разделе «Услуги и специалисты»."
-            ),
-            "attachments": [self._kb([[("Услуги и специалисты", "owner:catalog")], [("Ссылка для клиента", "owner:copy_link")], [("Меню", "/menu")]])],
-        }]
+        member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+        return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
 
     def _handle_admin_token(self, session, chat_id: int, max_user_id: int, text: str):
         token = text.strip()
@@ -336,7 +348,9 @@ class DialogService:
             tenant = link.tenant
             member = self.members.get_by_tenant_user(tenant.id, max_user_id)
             if member is None:
-                self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+                member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+            if member.onboarding_shown_at is None:
+                return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
             self.sessions.upsert(
                 chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id,
                 current_step=sm.MENU,
@@ -349,7 +363,9 @@ class DialogService:
         if tenant and tenant.status == "active":
             member = self.members.get_by_tenant_user(tenant.id, max_user_id)
             if member is None:
-                self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+                member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+            if member.onboarding_shown_at is None:
+                return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
             self.sessions.upsert(
                 chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id,
                 current_step=sm.MENU,

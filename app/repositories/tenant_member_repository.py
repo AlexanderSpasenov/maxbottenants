@@ -21,13 +21,26 @@ class TenantMemberRepository:
         return self.db.scalar(stmt)
 
     def create(
-        self, *, tenant_id: uuid.UUID, max_user_id: int, role: str
+        self, *, tenant_id: uuid.UUID, max_user_id: int, role: str, onboarding_shown_at=None
     ) -> TenantMember:
         member = TenantMember(
-            tenant_id=tenant_id, max_user_id=max_user_id, role=role, is_active=True
+            tenant_id=tenant_id,
+            max_user_id=max_user_id,
+            role=role,
+            is_active=True,
+            onboarding_shown_at=onboarding_shown_at,
         )
         self.db.add(member)
         self.db.flush()
+        return member
+
+    def mark_onboarding_shown(self, member: TenantMember) -> TenantMember:
+        from datetime import UTC, datetime
+
+        if member.onboarding_shown_at is None:
+            member.onboarding_shown_at = datetime.now(UTC)
+            self.db.add(member)
+            self.db.flush()
         return member
 
     def list_active_owners(self, tenant_id: uuid.UUID) -> list[TenantMember]:
