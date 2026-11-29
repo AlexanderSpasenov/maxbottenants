@@ -1481,7 +1481,7 @@ class DialogService:
         return rows
 
     @staticmethod
-    def _time_rows(start_hhmm: str, end_hhmm: str, step_minutes: int = 30, *, back: str, manual: str):
+    def _schedule_time_rows(start_hhmm: str, end_hhmm: str, step_minutes: int = 30, *, back: str, manual: str):
         from datetime import datetime as dt, timedelta
         s = dt.strptime(start_hhmm, "%H:%M")
         e = dt.strptime(end_hhmm, "%H:%M")
@@ -1690,14 +1690,14 @@ class DialogService:
             return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
         if step == sm.OWNER_SCHEDULE_START:
             t=self._parse_hhmm(text)
-            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время начала HH:MM, например 10:00", self._time_rows("08:00","13:30",30, back="oc:sch:weekly", manual="oc:tm:manual"))
+            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время начала HH:MM, например 10:00", self._schedule_time_rows("08:00","13:30",30, back="oc:sch:weekly", manual="oc:tm:manual"))
             if text == "oc:tm:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время начала HH:MM, например 09:30", [[("Назад","oc:sch:weekly")]])
             ctx["wh_start"]=t.strftime("%H:%M")
-            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_END,ctx,"Время окончания работы (HH:MM):", self._time_rows("12:00","22:00",30, back="oc:sch:weekly", manual="oc:tm:manual"))
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_END,ctx,"Время окончания работы (HH:MM):", self._schedule_time_rows("12:00","22:00",30, back="oc:sch:weekly", manual="oc:tm:manual"))
         if step == sm.OWNER_SCHEDULE_END:
             if text == "oc:tm:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время окончания HH:MM, например 19:30", [[("Назад","oc:sch:weekly")]])
             te=self._parse_hhmm(text); ts=self._parse_hhmm(ctx.get("wh_start",""))
-            if not te or not ts or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. Введите HH:MM:", self._time_rows("12:00","22:00",30, back="oc:sch:weekly", manual="oc:tm:manual"))
+            if not te or not ts or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. Введите HH:MM:", self._schedule_time_rows("12:00","22:00",30, back="oc:sch:weekly", manual="oc:tm:manual"))
             rows=[{"weekday":wd,"start_time":ts,"end_time":te,"is_working":wd in set(ctx.get("wd_sel") or [])} for wd in range(7)]
             self.schedule.replace_weekly_hours(tenant.id, uuid.UUID(ctx["sch_master_id"]), rows); self.db.commit()
             return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx["sch_master_id"])
@@ -1715,18 +1715,18 @@ class DialogService:
                 day=dt.strptime(ctx["ex_date"],"%Y-%m-%d").date()
                 self.schedule.add_exception(tenant.id, uuid.UUID(ctx["sch_master_id"]), day=day, start_time=dtime(0,0), end_time=dtime(23,59), exc_type="day_off", comment="day off")
                 self.db.commit(); return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx["sch_master_id"])
-            if text == "oc:ex:block": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_START,ctx,"Время начала закрытия (HH:MM):", self._time_rows("08:00","21:30",30, back="oc:sch:close_back", manual="oc:tm:manual"))
+            if text == "oc:ex:block": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_START,ctx,"Время начала закрытия (HH:MM):", self._schedule_time_rows("08:00","21:30",30, back="oc:sch:close_back", manual="oc:tm:manual"))
             return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
         if step == sm.OWNER_EXCEPTION_START:
             if text == "oc:tm:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время начала закрытия HH:MM, например 13:30", [[("Назад","oc:sch:close_back")]])
             t=self._parse_hhmm(text)
-            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите HH:MM, например 13:30:", self._time_rows("08:00","21:30",30, back="oc:sch:close_back", manual="oc:tm:manual"))
+            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите HH:MM, например 13:30:", self._schedule_time_rows("08:00","21:30",30, back="oc:sch:close_back", manual="oc:tm:manual"))
             ctx["ex_start"]=t.strftime("%H:%M")
-            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_END,ctx,"Время окончания закрытия (HH:MM):", self._time_rows("08:30","22:00",30, back="oc:sch:close_back", manual="oc:tm:manual"))
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_END,ctx,"Время окончания закрытия (HH:MM):", self._schedule_time_rows("08:30","22:00",30, back="oc:sch:close_back", manual="oc:tm:manual"))
         if step == sm.OWNER_EXCEPTION_END:
             if text == "oc:tm:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время окончания закрытия HH:MM, например 16:30", [[("Назад","oc:sch:close_back")]])
             ts=self._parse_hhmm(ctx.get("ex_start","")); te=self._parse_hhmm(text)
-            if not ts or not te or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. Введите HH:MM:", self._time_rows("08:30","22:00",30, back="oc:sch:close_back", manual="oc:tm:manual"))
+            if not ts or not te or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. Введите HH:MM:", self._schedule_time_rows("08:30","22:00",30, back="oc:sch:close_back", manual="oc:tm:manual"))
             from datetime import datetime as dt
             day=dt.strptime(ctx["ex_date"],"%Y-%m-%d").date()
             self.schedule.add_exception(tenant.id, uuid.UUID(ctx["sch_master_id"]), day=day, start_time=ts, end_time=te, exc_type="blocked", comment="manual block")
