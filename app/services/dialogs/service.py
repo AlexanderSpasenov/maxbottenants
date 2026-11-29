@@ -581,6 +581,12 @@ class DialogService:
         if step == sm.CHOOSE_SLOT:
             return self._choose_slot(session, tenant, chat_id, max_user_id, text, ctx)
         if step == sm.ENTER_DATE:
+            if text == "/menu":
+                member=self.members.get_by_tenant_user(tenant.id, max_user_id)
+                role=member.role if member else ctx.get("role","client")
+                self.sessions.upsert(chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id, current_step=sm.MENU, context={"tenant_slug": tenant.slug, "role": role})
+                self.db.commit()
+                return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=role=="owner")]
             if text in {"back:master","back"}:
                 session.current_step = sm.CHOOSE_MASTER
                 session.context = ctx
@@ -646,6 +652,12 @@ class DialogService:
                 "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), normalized, tenant=tenant, ctx=ctx))],
             }]
         if step == sm.ENTER_TIME:
+            if text == "/menu":
+                member=self.members.get_by_tenant_user(tenant.id, max_user_id)
+                role=member.role if member else ctx.get("role","client")
+                self.sessions.upsert(chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id, current_step=sm.MENU, context={"tenant_slug": tenant.slug, "role": role})
+                self.db.commit()
+                return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=role=="owner")]
             if text in {"back:master","back"}:
                 session.current_step = sm.CHOOSE_MASTER
                 session.context = ctx
@@ -831,11 +843,32 @@ class DialogService:
         rows.append([("Назад", "back:service"), ("Меню", "/menu")])
         return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера:", "attachments": [self._kb(rows)]}]
 
+    def _booking_services_keyboard(self, tenant):
+        services = self.catalog.list_active_services(tenant.id)
+        rows=[]
+        for i, svc in enumerate(services, start=1):
+            label = f"{svc.name} — {svc.price}₽, {svc.duration_minutes} мин"
+            rows.append([(label[:60], str(i))])
+        rows.append([("Меню","/menu")])
+        return rows, [str(s.id) for s in services]
+
     def _choose_master(self, session, tenant, chat_id: int, text: str, ctx: dict[str, Any], user_id: int | None = None):
         uid = user_id or ctx.get("max_user_id")
         masters = [uuid.UUID(m) for m in ctx.get("masters", [])]
         if text in {"back:service", "back"}:
-            return self._start_booking(session, tenant, chat_id, max_user_id=uid, admin_created=bool(ctx.get("admin_created")))
+            rows, svc_ids = self._booking_services_keyboard(tenant)
+            ctx2 = {"tenant_slug": tenant.slug, "services": svc_ids, "role": ctx.get("role","client"), "admin_created": bool(ctx.get("admin_created")), "max_user_id": uid}
+            session.current_step = sm.CHOOSE_SERVICE
+            session.context = ctx2
+            self.db.add(session); self.db.commit()
+            is_owner = bool(self.members.get_by_tenant_user(tenant.id, uid) and self.members.get_by_tenant_user(tenant.id, uid).role == "owner")
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите услугу для клиента:" if is_owner else "Выберите услугу:", "attachments":[self._kb(rows)]}]
+        if text == "/menu":
+            member = self.members.get_by_tenant_user(tenant.id, uid)
+            role = member.role if member else ctx.get("role","client")
+            self.sessions.upsert(chat_id=chat_id, max_user_id=uid, current_tenant_id=tenant.id, current_step=sm.MENU, context={"tenant_slug": tenant.slug, "role": role})
+            self.db.commit()
+            return [self._menu_message(chat_id, tenant.display_name, uid, is_owner=role=="owner")]
         if not text.isdigit():
             self.db.commit()
             rows = []
