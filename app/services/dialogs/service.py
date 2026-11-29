@@ -597,7 +597,8 @@ class DialogService:
                 for i, mid in enumerate(masters, start=1):
                     m = next((x for x in active if x.id == mid), None)
                     rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
-                rows.append([("Любой мастер", str(len(masters)+1))])
+                if len(masters) > 1:
+                    rows.append([("Любой мастер", str(len(masters)+1))])
                 rows.append([("Назад","back:service"),("Меню","/menu")])
                 return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
             if text == "date:manual":
@@ -668,7 +669,8 @@ class DialogService:
                 for i, mid in enumerate(masters, start=1):
                     m = next((x for x in active if x.id == mid), None)
                     rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
-                rows.append([("Любой мастер", str(len(masters)+1))])
+                if len(masters) > 1:
+                    rows.append([("Любой мастер", str(len(masters)+1))])
                 rows.append([("Назад","back:service"),("Меню","/menu")])
                 return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
             if text == "date:back":
@@ -838,8 +840,8 @@ class DialogService:
         rows = []
         for i, m in enumerate(masters, start=1):
             rows.append([(m.display_name[:60], str(i))])
-        any_idx = str(len(masters) + 1)
-        rows.append([("Любой мастер", any_idx)])
+        if len(masters) > 1:
+            rows.append([("Любой мастер", str(len(masters) + 1))])
         rows.append([("Назад", "back:service"), ("Меню", "/menu")])
         return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера:", "attachments": [self._kb(rows)]}]
 
@@ -876,11 +878,12 @@ class DialogService:
             for i, mid in enumerate(masters, start=1):
                 m = next((x for x in active if x.id == mid), None)
                 rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
-            rows.append([("Любой мастер", str(len(masters)+1))])
+            if len(masters) > 1:
+                rows.append([("Любой мастер", str(len(masters)+1))])
             rows.append([("Назад", "back:service"), ("Меню", "/menu")])
             return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера кнопкой:", "attachments": [self._kb(rows)]}]
         idx = int(text) - 1
-        if idx == len(masters):
+        if len(masters) > 1 and idx == len(masters):
             ctx["master_id"] = None
             ctx["master_name"] = "Любой мастер"
         elif 0 <= idx < len(masters):
