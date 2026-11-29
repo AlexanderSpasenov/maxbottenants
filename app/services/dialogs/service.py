@@ -365,8 +365,7 @@ class DialogService:
             },
         }
 
-    @staticmethod
-    def _date_rows(tenant_tz: str, days: int = 7) -> list[list[tuple[str, str]]]:
+    def _date_rows(self, tenant_tz: str, days: int = 7, *, tenant=None, ctx: dict | None = None) -> list[list[tuple[str, str]]]:
         from zoneinfo import ZoneInfo
         from datetime import datetime, timedelta
         tz = ZoneInfo(tenant_tz or "Europe/Moscow")
@@ -375,12 +374,23 @@ class DialogService:
         rows: list[list[tuple[str, str]]] = []
         for i in range(days):
             d = now + timedelta(days=i)
+            if tenant is not None and ctx and ctx.get("master_id"):
+                master_uuid = uuid.UUID(ctx["master_id"])
+                wh = self.schedule.list_working_hours(tenant.id, master_uuid, d.weekday())
+                if not wh:
+                    if self.schedule.has_any_working_hours(tenant.id, master_uuid):
+                        continue
+                exs = self.schedule.list_exceptions(tenant.id, master_uuid, d)
+                if any(e.type == "day_off" for e in exs):
+                    continue
             label = f"{d.strftime('%d.%m')} ({weekdays[d.weekday()]})"
             if i == 0:
                 label = f"Сегодня {label}"
             elif i == 1:
                 label = f"Завтра {label}"
             rows.append([(label, d.isoformat())])
+        if not rows:
+            rows = [[("Нет доступных дат", "date:manual")]]
         rows.append([("Другая дата", "date:manual")])
         return rows
 
@@ -582,20 +592,33 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Неверная дата. Выберите дату кнопкой или введите YYYY-MM-DD.",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             # Disallow past dates in tenant timezone
             from zoneinfo import ZoneInfo
             from datetime import datetime as dt
             tz = ZoneInfo(getattr(tenant, "timezone", "Europe/Moscow") or "Europe/Moscow")
-            today = datetime.now(tz).date().isoformat()
-            if normalized < today:
+            today_dt = datetime.now(tz).date()
+            if normalized < today_dt.isoformat():
                 self.db.commit()
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Эта дата уже прошла. Выберите другую дату.",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
+            if ctx.get("master_id"):
+                master_uuid = uuid.UUID(ctx["master_id"])
+                d = dt.strptime(normalized, "%Y-%m-%d").date()
+                wh = self.schedule.list_working_hours(tenant.id, master_uuid, d.weekday())
+                no_work = (not wh) and self.schedule.has_any_working_hours(tenant.id, master_uuid)
+                day_off = any(e.type == "day_off" for e in self.schedule.list_exceptions(tenant.id, master_uuid, d))
+                if no_work or day_off:
+                    self.db.commit()
+                    return [{
+                        "chat_id": chat_id, "user_id": max_user_id,
+                        "text": "В этот день мастер не работает. Выберите другую дату.",
+                        "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
+                    }]
             ctx["preferred_date"] = normalized
             if tenant.booking_mode == "online_booking":
                 return self._show_slots(session, tenant, chat_id, ctx, max_user_id)
@@ -617,7 +640,7 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Выберите дату:",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             if text == "time:manual":
                 self.db.commit()
@@ -809,7 +832,7 @@ class DialogService:
         return [{
             "chat_id": chat_id, "user_id": uid,
             "text": "Выберите дату:",
-            "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+            "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
         }]
 
     def _show_slots(self, session, tenant, chat_id: int, ctx: dict, user_id: int | None = None):
@@ -852,7 +875,7 @@ class DialogService:
             return [{
                 "chat_id": chat_id, "user_id": uid,
                 "text": "Нет свободных слотов на эту дату. Выберите другую дату:",
-                "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
             }]
         ctx["slots"] = [s.start.isoformat() for s in slots]
         session.current_step = sm.CHOOSE_SLOT
@@ -885,7 +908,7 @@ class DialogService:
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
                 "text": "Выберите дату:",
-                "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
             }]
         slots = ctx.get("slots") or []
         if not text.isdigit():
@@ -1048,7 +1071,7 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Это время уже занято у выбранного мастера (учитывается длительность услуги). Выберите другую дату/время.",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             if not self._master_window_available(tenant, master_uuid, window_start, window_end):
                 session.current_step = sm.ENTER_DATE
@@ -1058,7 +1081,7 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Выбранное время недоступно: мастер не работает или у него закрыто это время. Выберите другую дату/время.",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             if booking_mode == "request_only":
                 slot_start, slot_end = window_start, window_end
@@ -1738,7 +1761,7 @@ class DialogService:
             if not mid: return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
             if text == "oc:sch:weekly": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_DAYS,{**ctx,"wd_sel":[]}, "Выберите рабочие дни, затем «Далее»:", self._weekday_rows([]))
             if text == "oc:sch:view": return self._owner_schedule_view(chat_id,max_user_id,tenant,ctx)
-            if text == "oc:sch:close": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_DATE,ctx,"Выберите дату для закрытия:", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14))
+            if text == "oc:sch:close": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_DATE,ctx,"Выберите дату для закрытия:", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14, tenant=tenant, ctx={k:v for k,v in ctx.items() if k!="master_id"}))
             if text == "oc:sch:list": return self._owner_exception_list(chat_id,max_user_id,tenant,ctx)
             if text in {"oc:schedule","owner:catalog"}: return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
             return self._owner_schedule_menu(chat_id,max_user_id,tenant,mid)
@@ -1773,7 +1796,7 @@ class DialogService:
             if text == "date:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите дату YYYY-MM-DD:", [[("Назад","oc:sch:close_back")]])
             if text == "oc:sch:close_back": return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
             day=self._normalize_date(text)
-            if not day: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Неверная дата. Выберите кнопку или YYYY-MM-DD.", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14))
+            if not day: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Неверная дата. Выберите кнопку или YYYY-MM-DD.", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14, tenant=tenant, ctx={k:v for k,v in ctx.items() if k!="master_id"}))
             ctx["ex_date"]=day
             return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_TYPE,ctx,f"Дата {day}. Что закрыть?", [[("Весь день","oc:ex:dayoff")],[("Интервал времени","oc:ex:block")],[("Назад","oc:sch:close_back")]])
         if step == sm.OWNER_EXCEPTION_TYPE:
