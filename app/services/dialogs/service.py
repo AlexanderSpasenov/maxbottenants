@@ -1122,7 +1122,7 @@ class DialogService:
             _, action, booking_id_raw = text.split(":", 2)
             return self._owner_change_booking_status(chat_id, max_user_id, f"owner:{action}", booking_id_raw)
         # Plain YYYY-MM-DD from owner - convenient manual date lookup,
-        # but not when owner is in booking flow (date buttons send same format).
+        # but not when owner is in booking/catalog/schedule flow (date buttons send same format).
         if len(text) == 10 and text[4] == "-" and text[7] == "-":
             session = self.sessions.get(chat_id)
             step = (session.current_step if session else None) or sm.START
@@ -1131,7 +1131,7 @@ class DialogService:
                 sm.ENTER_DATE, sm.CHOOSE_SLOT, sm.ENTER_TIME,
                 sm.ENTER_NAME, sm.ENTER_PHONE, sm.CONFIRM,
             }
-            if step not in booking_steps:
+            if step not in booking_steps and not str(step).startswith("owner_"):
                 tenant = self._owner_tenant(max_user_id)
                 if tenant is not None:
                     try:
@@ -1504,6 +1504,8 @@ class DialogService:
         if text == "/menu":
             self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.MENU,context={"tenant_slug":tenant.slug,"role":"owner"})
             self.db.commit(); return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=True)]
+        if text == "owner:catalog":
+            return self._owner_catalog_menu(chat_id,max_user_id,tenant)
         if step == sm.OWNER_CATALOG_MENU:
             if text == "oc:services": return self._owner_services_list(chat_id,max_user_id,tenant)
             if text == "oc:masters": return self._owner_masters_list(chat_id,max_user_id,tenant)
