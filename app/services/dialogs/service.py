@@ -111,13 +111,16 @@ class DialogService:
                     self.db.commit()
                     return [self._menu_message(chat_id, tenant.display_name, max_user_id)]
                 if link.link_type in {"owner", "admin"}:
+                    valid = self.links.get_valid_by_token(token)
+                    if valid is None:
+                        self.db.commit()
+                        return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Ссылка администратора недействительна, истекла или уже использована. Запросите новую одноразовую ссылку."}]
                     member = self.members.get_by_tenant_user(tenant.id, max_user_id)
                     if member is None:
-                        self.members.create(
-                            tenant_id=tenant.id,
-                            max_user_id=max_user_id,
-                            role="owner",
-                        )
+                        member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+                    self.links.mark_used(valid)
+                    if member.onboarding_shown_at is None:
+                        return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
                     self.sessions.upsert(
                         chat_id=chat_id,
                         max_user_id=max_user_id,
@@ -345,25 +348,19 @@ class DialogService:
 
         link = self.links.get_by_token(token)
         if link and link.tenant and link.link_type in {"owner", "admin"}:
-            tenant = link.tenant
+            valid = self.links.get_valid_by_token(token)
+            if valid is None:
+                self.db.commit()
+                return [{
+                    "chat_id": chat_id, "user_id": max_user_id,
+                    "text": "Ссылка для администратора недействительна, истекла или уже использована. Запросите новую ссылку или зарегистрируйте исполнителя услуги.",
+                    "attachments": [self._kb([[("Зарегистрировать исполнителя услуги", "role:register")], [("Назад", "role:back")]])],
+                }]
+            tenant = valid.tenant
             member = self.members.get_by_tenant_user(tenant.id, max_user_id)
             if member is None:
                 member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
-            if member.onboarding_shown_at is None:
-                return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
-            self.sessions.upsert(
-                chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id,
-                current_step=sm.MENU,
-                context={"tenant_slug": tenant.slug, "role": "owner"},
-            )
-            self.db.commit()
-            return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=True)]
-
-        tenant = self.tenants.get_by_slug(token)
-        if tenant and tenant.status == "active":
-            member = self.members.get_by_tenant_user(tenant.id, max_user_id)
-            if member is None:
-                member = self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
+            self.links.mark_used(valid)
             if member.onboarding_shown_at is None:
                 return [self._owner_onboarding_message(chat_id, max_user_id, tenant, member)]
             self.sessions.upsert(
@@ -377,7 +374,7 @@ class DialogService:
         self.db.commit()
         return [{
             "chat_id": chat_id, "user_id": max_user_id,
-            "text": "Идентификатор не найден. Вы не авторизовывались ранее, необходимо зарегистрировать исполнителя услуги",
+            "text": "Ссылка/идентификатор администратора не найдена. Для безопасности владельца используйте одноразовую ссылку-приглашение или зарегистрируйте нового исполнителя услуги.",
             "attachments": [self._kb([[("Зарегистрировать исполнителя услуги", "role:register")], [("Назад", "role:back")]])],
         }]
 
