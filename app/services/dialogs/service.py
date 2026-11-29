@@ -1459,7 +1459,7 @@ class DialogService:
         return "\n".join(parts)
 
     def _client_bookings(self, chat_id: int, max_user_id: int, tenant):
-        bookings = self.bookings.list_for_user(tenant.id, max_user_id)
+        bookings = [b for b in self.bookings.list_for_user(tenant.id, max_user_id) if b.status != "cancelled"]
         if not bookings:
             self.db.commit()
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": "У вас пока нет заявок.", "attachments": [self._kb([[("Меню","/menu")]])]}]
