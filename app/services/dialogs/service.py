@@ -755,9 +755,9 @@ class DialogService:
         if service is None:
             self.db.commit()
             return [{"chat_id": chat_id, "user_id": uid, "text": "Услуга не найдена. /start"}]
-        masters = self.catalog.list_service_masters(tenant.id, service.id)
+        masters = self.catalog.list_service_masters(tenant.id, service.id, bookable_only=True)
         if not masters:
-            masters = self.catalog.list_active_masters(tenant.id)
+            masters = self.catalog.list_bookable_masters(tenant.id)
         ctx["service_id"] = str(service.id)
         ctx["service_name"] = service.name
         ctx["price_snapshot"] = str(service.price)
@@ -768,6 +768,10 @@ class DialogService:
         session.context = ctx
         self.db.add(session)
         self.db.commit()
+        if not masters:
+            self.sessions.upsert(chat_id=chat_id, max_user_id=uid, current_tenant_id=tenant.id, current_step=sm.MENU, context={"role": ctx.get("role","client"), "tenant_slug": ctx.get("tenant_slug"), "max_user_id": uid})
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Сейчас нет мастеров с настроенным расписанием. Попробуйте позже или свяжитесь с салоном.", "attachments": [self._kb([[("Меню","/menu")]])]}]
         rows = []
         for i, m in enumerate(masters, start=1):
             rows.append([(m.display_name[:60], str(i))])

@@ -61,6 +61,22 @@ class CatalogRepository:
         )
         return list(self.db.scalars(stmt).all())
 
+    def list_bookable_masters(self, tenant_id: uuid.UUID) -> list[Master]:
+        from app.models.schedule import MasterWorkingHours
+        stmt = (
+            select(Master)
+            .join(MasterWorkingHours, MasterWorkingHours.master_id == Master.id)
+            .where(
+                Master.tenant_id == tenant_id,
+                Master.is_active.is_(True),
+                MasterWorkingHours.tenant_id == tenant_id,
+                MasterWorkingHours.is_working.is_(True),
+            )
+            .distinct()
+            .order_by(Master.display_name)
+        )
+        return list(self.db.scalars(stmt).all())
+
     def list_all_masters(self, tenant_id: uuid.UUID) -> list[Master]:
         stmt = select(Master).where(Master.tenant_id == tenant_id).order_by(Master.is_active.desc(), Master.display_name)
         return list(self.db.scalars(stmt).all())
@@ -84,7 +100,7 @@ class CatalogRepository:
         self.db.flush()
         return master
 
-    def list_service_masters(self, tenant_id: uuid.UUID, service_id: uuid.UUID) -> list[Master]:
+    def list_service_masters(self, tenant_id: uuid.UUID, service_id: uuid.UUID, *, bookable_only: bool = False) -> list[Master]:
         stmt = (
             select(Master)
             .join(ServiceMaster, ServiceMaster.master_id == Master.id)
@@ -95,8 +111,14 @@ class CatalogRepository:
                 Master.tenant_id == tenant_id,
                 Master.is_active.is_(True),
             )
-            .order_by(Master.display_name)
         )
+        if bookable_only:
+            from app.models.schedule import MasterWorkingHours
+            stmt = stmt.join(MasterWorkingHours, MasterWorkingHours.master_id == Master.id).where(
+                MasterWorkingHours.tenant_id == tenant_id,
+                MasterWorkingHours.is_working.is_(True),
+            ).distinct()
+        stmt = stmt.order_by(Master.display_name)
         return list(self.db.scalars(stmt).all())
 
     def set_service_masters(self, tenant_id: uuid.UUID, service_id: uuid.UUID, master_ids: list[uuid.UUID]) -> None:
