@@ -491,6 +491,8 @@ class DialogService:
             "rejected": "Отклонена",
             "expired": "Истекла",
             "cancelled": "Отменена",
+            "completed": "Завершена",
+            "no_show": "Клиент не пришёл",
         }.get(str(status or ""), str(status or "-"))
 
     def _tenant_client_link(self, tenant) -> str:
@@ -1123,17 +1125,19 @@ class DialogService:
         phone = str(ctx.get("customer_phone") or "")
         slot_start = None
         slot_end = None
+        service_end_at = None
         booking_mode = tenant.booking_mode
         admin_created = bool(ctx.get("admin_created"))
         status = "confirmed" if admin_created else "awaiting_salon"
         expires_at = None
+        dur = int(ctx.get("duration_snapshot") or 0)
+        buf = int(ctx.get("buffer_minutes") or 0)
         if booking_mode == "online_booking" and ctx.get("slot_start"):
             from datetime import datetime as dt
             from datetime import timedelta
 
             slot_start = dt.fromisoformat(ctx["slot_start"])
-            dur = int(ctx.get("duration_snapshot") or 0)
-            buf = int(ctx.get("buffer_minutes") or 0)
+            service_end_at = slot_start + timedelta(minutes=dur) if dur else None
             slot_end = slot_start + timedelta(minutes=dur + buf) if dur else None
             if not admin_created:
                 if getattr(tenant, "online_booking_auto_confirm", True):
@@ -1147,6 +1151,9 @@ class DialogService:
             expires_at = datetime.now(UTC) + timedelta(hours=24)
 
         window_start, window_end = self._booking_window(tenant, ctx)
+        if booking_mode == "request_only" and window_start and dur:
+            from datetime import timedelta
+            service_end_at = window_start + timedelta(minutes=dur)
         if ctx.get("master_id") and window_start and window_end:
             master_uuid = uuid.UUID(ctx["master_id"])
             self.bookings.lock_master(tenant.id, master_uuid)
@@ -1187,12 +1194,14 @@ class DialogService:
             master_id=uuid.UUID(ctx["master_id"]) if ctx.get("master_id") else None,
             slot_start=slot_start,
             slot_end=slot_end,
+            service_end_at=service_end_at,
             preferred_date=ctx.get("preferred_date"),
             preferred_time_range=ctx.get("preferred_time_range") or ctx.get("slot_start_local"),
             status=status,
             booking_mode=booking_mode,
             price_snapshot=ctx.get("price_snapshot"),
             duration_snapshot=ctx.get("duration_snapshot"),
+            buffer_minutes_snapshot=int(ctx.get("buffer_minutes") or 0),
             customer_name_snapshot=ctx.get("customer_name"),
             customer_phone_encrypted=encrypt_value(phone),
             expires_at=expires_at,
@@ -1310,7 +1319,11 @@ class DialogService:
         if text.startswith("owner:bookings:"):
             day = text.split(":", 2)[2]
             return self._owner_bookings_for_day(chat_id, max_user_id, day)
-        if text.startswith("owner:confirm:") or text.startswith("owner:reject:") or text.startswith("owner:cancel:") or text.startswith("owner:cancel_confirm:"):
+        if text.startswith("owner:assign:"):
+            parts = text.split(":", 3)
+            if len(parts) == 4:
+                return self._owner_assign_and_confirm(chat_id, max_user_id, parts[2], parts[3])
+        if any(text.startswith(pfx) for pfx in ("owner:confirm:", "owner:reject:", "owner:cancel:", "owner:cancel_confirm:", "owner:complete:", "owner:no_show:")):
             parts = text.split(":", 2)
             cmd = f"owner:{parts[1]}"
             return self._owner_change_booking_status(chat_id, max_user_id, cmd, parts[2])
@@ -1432,7 +1445,7 @@ class DialogService:
                     ("Отклонить", f"owner:reject:{b.id}"),
                 ], [("Отменить", f"owner:cancel:{b.id}")]])]
             elif b.status == "confirmed":
-                attachments = [self._kb([[("Отменить", f"owner:cancel:{b.id}")]])]
+                attachments = [self._kb([[("Завершена", f"owner:complete:{b.id}"), ("Не пришёл", f"owner:no_show:{b.id}")], [("Отменить", f"owner:cancel:{b.id}")]])]
             msg = {"chat_id": chat_id, "user_id": max_user_id, "text": text}
             if attachments:
                 msg["attachments"] = attachments
@@ -1475,7 +1488,7 @@ class DialogService:
         return "\n".join(parts)
 
     def _client_bookings(self, chat_id: int, max_user_id: int, tenant):
-        bookings = [b for b in self.bookings.list_for_user(tenant.id, max_user_id) if b.status != "cancelled"]
+        bookings = [b for b in self.bookings.list_for_user(tenant.id, max_user_id) if b.status in {"awaiting_salon","pending_confirmation","confirmed"}]
         if not bookings:
             self.db.commit()
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": "У вас пока нет заявок.", "attachments": [self._kb([[("Меню","/menu")]])]}]
@@ -1554,6 +1567,36 @@ class DialogService:
             *owner_msgs,
         ]
 
+    def _owner_assign_and_confirm(self, chat_id: int, max_user_id: int, booking_id_raw: str, master_id_raw: str):
+        try:
+            booking_id = uuid.UUID(booking_id_raw)
+            master_id = uuid.UUID(master_id_raw)
+        except ValueError:
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Некорректные данные."}]
+        booking = self.bookings.get_by_id(booking_id)
+        if booking is None:
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка не найдена."}]
+        member = self.members.get_by_tenant_user(booking.tenant_id, max_user_id)
+        if member is None or member.role != "owner":
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Недостаточно прав."}]
+        tenant = self.tenants.get_by_id(booking.tenant_id)
+        if booking.status not in {"awaiting_salon", "pending_confirmation"}:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявка уже обработана: {self._status_label(booking.status)}"}]
+        master = self.catalog.get_master(booking.tenant_id, master_id)
+        if master is None:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Специалист не найден."}]
+        if booking.slot_start and booking.slot_end:
+            conflict = self.bookings.has_conflicting_booking(tenant_id=booking.tenant_id, master_id=master_id, slot_start=booking.slot_start, slot_end=booking.slot_end, exclude_booking_id=booking.id)
+            if conflict:
+                self.db.commit()
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Нельзя подтвердить: у выбранного специалиста конфликтующая запись.", "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]}]
+        booking.master_id = master_id
+        self.db.add(booking)
+        self.db.flush()
+        return self._owner_change_booking_status(chat_id, max_user_id, "owner:confirm", booking_id_raw)
+
     def _owner_change_booking_status(self, chat_id: int, max_user_id: int, cmd: str, booking_id_raw: str):
         try:
             booking_id = uuid.UUID(booking_id_raw)
@@ -1586,8 +1629,33 @@ class DialogService:
             from_statuses = ["awaiting_salon", "pending_confirmation", "confirmed"]
             new_status = "cancelled"
         elif cmd == "owner:confirm":
+            if booking.master_id is None:
+                # require assigning master before confirm for any-specialist requests
+                masters = self.catalog.list_masters(tenant.id) if tenant else []
+                if not masters:
+                    self.db.commit()
+                    return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Нельзя подтвердить: нет специалистов. Добавьте специалиста в разделе «Услуги и специалисты».", "attachments": [self._kb([[("Услуги и специалисты","owner:catalog"),("Меню","/menu")]])]}]
+                rows=[]
+                for i,m in enumerate(masters,1):
+                    if i%2==1: rows.append([])
+                    rows[-1].append((m.display_name, f"owner:assign:{booking.id}:{m.id}"))
+                rows.append([("Назад","owner:bookings")])
+                self.db.commit()
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите специалиста для подтверждения заявки:\n\n" + self._booking_summary(booking, tenant, include_client=True), "attachments": [self._kb(rows)]}]
+            # check conflict at confirm time
+            if booking.slot_start and booking.slot_end:
+                conflict = self.bookings.has_conflicting_booking(tenant_id=booking.tenant_id, master_id=booking.master_id, slot_start=booking.slot_start, slot_end=booking.slot_end, exclude_booking_id=booking.id)
+                if conflict:
+                    self.db.commit()
+                    return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Нельзя подтвердить: у специалиста уже есть конфликтующая запись на это время.", "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]}]
             from_statuses = ["awaiting_salon", "pending_confirmation"]
             new_status = "confirmed"
+        elif cmd == "owner:complete":
+            from_statuses = ["confirmed"]
+            new_status = "completed"
+        elif cmd == "owner:no_show":
+            from_statuses = ["confirmed"]
+            new_status = "no_show"
         else:
             from_statuses = ["awaiting_salon", "pending_confirmation"]
             new_status = "rejected"
@@ -1609,6 +1677,10 @@ class DialogService:
             client_text = f"Ваша заявка подтверждена исполнителем услуги.\n\n{summary}"
         elif new_status == "cancelled":
             client_text = f"Ваша заявка отменена исполнителем услуги.\n\n{summary}\n\nЕсли нужно, выберите другое время."
+        elif new_status == "completed":
+            client_text = f"Ваша заявка отмечена как завершённая.\n\n{summary}\n\nСпасибо за визит!"
+        elif new_status == "no_show":
+            client_text = f"Ваша заявка отмечена как неявка.\n\n{summary}\n\nЕсли хотите записаться снова: /start"
         else:
             client_text = f"Заявка отклонена исполнителем услуги.\n\n{summary}\n\nВыберите другое время: /start."
         self.outbox.enqueue(

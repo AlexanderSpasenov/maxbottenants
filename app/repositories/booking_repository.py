@@ -86,7 +86,7 @@ class BookingRepository:
             ),
         ]
         if not include_cancelled:
-            conditions.append(Booking.status != "cancelled")
+            conditions.append(Booking.status.in_(["awaiting_salon","pending_confirmation","confirmed"]))
         stmt = (
             select(Booking)
             .where(*conditions)

@@ -81,6 +81,72 @@ def expire_pending_bookings(db=None) -> int:
             db.close()
 
 
+def send_booking_reminders(db=None) -> int:
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import select
+
+    from app.models.booking import Booking
+    from app.repositories.outbox_repository import OutboxRepository
+    from app.repositories.tenant_member_repository import TenantMemberRepository
+
+    owns_session = db is None
+    db = db or SessionLocal()
+    try:
+        outbox = OutboxRepository(db)
+        members = TenantMemberRepository(db)
+        now = datetime.now(UTC)
+        sent = 0
+        # owner reminders for awaiting_salon older than 2 hours
+        owner_due = list(db.scalars(select(Booking).where(
+            Booking.status == "awaiting_salon",
+            Booking.created_at <= now - timedelta(hours=2),
+            Booking.owner_reminder_sent_at.is_(None),
+        )).all())
+        for b in owner_due:
+            for owner in members.list_active_owners(b.tenant_id):
+                outbox.enqueue(
+                    tenant_id=b.tenant_id,
+                    chat_id=owner.max_user_id,
+                    payload={"text": f"Напоминание: заявка #{b.id} ожидает подтверждения более 2 часов."},
+                    dedupe_key=f"booking:{b.id}:owner_reminder:{owner.max_user_id}",
+                )
+            b.owner_reminder_sent_at = now
+            db.add(b)
+            sent += 1
+
+        # client reminders for confirmed bookings
+        confirmed = list(db.scalars(select(Booking).where(
+            Booking.status == "confirmed",
+            Booking.slot_start.is_not(None),
+            Booking.slot_start > now,
+        )).all())
+        for b in confirmed:
+            delta = b.slot_start - now
+            if delta <= timedelta(hours=24) and b.reminder_24h_sent_at is None:
+                outbox.enqueue(
+                    tenant_id=b.tenant_id, chat_id=b.chat_id,
+                    payload={"text": f"Напоминание: у вас запись завтра/в течение 24 часов. Заявка #{b.id}.", "user_id": b.max_user_id},
+                    dedupe_key=f"booking:{b.id}:reminder_24h:client",
+                )
+                b.reminder_24h_sent_at = now
+                db.add(b); sent += 1
+            if delta <= timedelta(hours=2) and b.reminder_2h_sent_at is None:
+                outbox.enqueue(
+                    tenant_id=b.tenant_id, chat_id=b.chat_id,
+                    payload={"text": f"Напоминание: у вас запись менее чем через 2 часа. Заявка #{b.id}.", "user_id": b.max_user_id},
+                    dedupe_key=f"booking:{b.id}:reminder_2h:client",
+                )
+                b.reminder_2h_sent_at = now
+                db.add(b); sent += 1
+        if sent:
+            logger.info("Booking reminders sent/marked: %s", sent)
+        db.commit()
+        return sent
+    finally:
+        if owns_session:
+            db.close()
+
+
 def process_outbox_messages(batch_size: int = 100, max_attempts: int = 5) -> int:
     db = SessionLocal()
     try:
@@ -144,6 +210,7 @@ def run() -> None:
                     logger.exception("Retention cleanup iteration failed")
                 next_cleanup_at = now_mono + max(60, settings.cleanup_interval_seconds)
             expired = expire_pending_bookings()
+            reminders = send_booking_reminders()
             processed = process_pending_events(
                 batch_size=settings.worker_batch_size,
                 stale_after_seconds=settings.worker_stale_processing_seconds,
