@@ -35,15 +35,16 @@ class BookingRepository:
         *,
         tenant_id: uuid.UUID,
         booking_id: uuid.UUID,
-        from_status: str,
+        from_status: str | list[str] | tuple[str, ...],
         to_status: str,
     ) -> Booking | None:
+        from_statuses = [from_status] if isinstance(from_status, str) else list(from_status)
         stmt = (
             select(Booking)
             .where(
                 Booking.id == booking_id,
                 Booking.tenant_id == tenant_id,
-                Booking.status == from_status,
+                Booking.status.in_(from_statuses),
             )
             .with_for_update()
         )
@@ -54,6 +55,14 @@ class BookingRepository:
         self.db.add(booking)
         self.db.flush()
         return booking
+
+    def get_for_user(self, tenant_id: uuid.UUID, booking_id: uuid.UUID, max_user_id: int) -> Booking | None:
+        stmt = select(Booking).where(
+            Booking.tenant_id == tenant_id,
+            Booking.id == booking_id,
+            Booking.max_user_id == max_user_id,
+        )
+        return self.db.scalar(stmt)
 
     def list_for_user(self, tenant_id: uuid.UUID, max_user_id: int) -> list[Booking]:
         stmt = (

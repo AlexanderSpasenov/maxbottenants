@@ -547,28 +547,8 @@ class DialogService:
                     "text": "Выберите услугу для клиента:" if is_owner else "Выберите услугу:",
                     "attachments": [self._kb(rows)],
                 }]
-            if text == "2":
-                bookings = self.bookings.list_for_user(tenant.id, max_user_id)
-                if not bookings:
-                    self.db.commit()
-                    return [{"chat_id": chat_id, "user_id": max_user_id, "text": "У вас пока нет заявок.", "attachments": [self._kb([[("Меню","/menu")]])]}]
-                lines = ["Ваши заявки:"]
-                for b in bookings[:10]:
-                    dt = b.preferred_date or "-"
-                    tr = b.preferred_time_range or ""
-                    svc_name = ""
-                    if b.service_id:
-                        svc = self.catalog.get_service(tenant.id, b.service_id)
-                        if svc:
-                            svc_name = svc.name
-                    status = self._status_label(b.status)
-                    part = f"- {status}"
-                    if svc_name:
-                        part += f", {svc_name}"
-                    part += f", {dt} {tr}".rstrip()
-                    lines.append(part)
-                self.db.commit()
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "\n".join(lines), "attachments": [self._kb([[("Меню","/menu")]])]}]
+            if text in {"2", "client:bookings"}:
+                return self._client_bookings(chat_id, max_user_id, tenant)
             if text == "owner:bookings" and is_owner:
                 return self._owner_bookings_dates(chat_id, max_user_id)
             self.db.commit()
@@ -1263,6 +1243,15 @@ class DialogService:
             cmd = "owner:confirm" if parts[0] == "/confirm" else "owner:reject"
             return self._owner_change_booking_status(chat_id, max_user_id, cmd, parts[1])
 
+        if text in {"client:bookings"}:
+            tenant = self._resolve_tenant(self.sessions.get(chat_id)) or self.tenants.get_by_slug((self.sessions.get(chat_id).context or {}).get("tenant_slug")) if self.sessions.get(chat_id) else None
+            if tenant is None:
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Сессия устарела. /start"}]
+            return self._client_bookings(chat_id, max_user_id, tenant)
+        if text.startswith("client:cancel:") and not text.startswith("client:cancel_confirm:"):
+            return self._client_cancel_prompt(chat_id, max_user_id, text.split(":", 2)[2])
+        if text.startswith("client:cancel_confirm:"):
+            return self._client_cancel_confirm(chat_id, max_user_id, text.split(":", 2)[2])
         if text == "owner:bookings":
             return self._owner_bookings_dates(chat_id, max_user_id)
         if text == "owner:copy_link":
@@ -1283,9 +1272,10 @@ class DialogService:
         if text.startswith("owner:bookings:"):
             day = text.split(":", 2)[2]
             return self._owner_bookings_for_day(chat_id, max_user_id, day)
-        if text.startswith("owner:confirm:") or text.startswith("owner:reject:"):
-            _, action, booking_id_raw = text.split(":", 2)
-            return self._owner_change_booking_status(chat_id, max_user_id, f"owner:{action}", booking_id_raw)
+        if text.startswith("owner:confirm:") or text.startswith("owner:reject:") or text.startswith("owner:cancel:") or text.startswith("owner:cancel_confirm:"):
+            parts = text.split(":", 2)
+            cmd = f"owner:{parts[1]}"
+            return self._owner_change_booking_status(chat_id, max_user_id, cmd, parts[2])
         # Plain YYYY-MM-DD from owner - convenient manual date lookup,
         # but not when owner is in booking/catalog/schedule flow (date buttons send same format).
         if len(text) == 10 and text[4] == "-" and text[7] == "-":
@@ -1402,7 +1392,9 @@ class DialogService:
                 attachments = [self._kb([[
                     ("Подтвердить", f"owner:confirm:{b.id}"),
                     ("Отклонить", f"owner:reject:{b.id}"),
-                ]])]
+                ], [("Отменить", f"owner:cancel:{b.id}")]])]
+            elif b.status == "confirmed":
+                attachments = [self._kb([[("Отменить", f"owner:cancel:{b.id}")]])]
             msg = {"chat_id": chat_id, "user_id": max_user_id, "text": text}
             if attachments:
                 msg["attachments"] = attachments
@@ -1413,6 +1405,116 @@ class DialogService:
             "attachments": [self._kb([[("Другие даты", "owner:bookings"), ("Меню", "/menu")]])],
         })
         return msgs
+
+    def _booking_summary(self, booking, tenant, *, include_client=False) -> str:
+        svc = self.catalog.get_service(booking.tenant_id, booking.service_id) if booking.service_id else None
+        master = self.catalog.get_master(booking.tenant_id, booking.master_id) if booking.master_id else None
+        tz_name = getattr(tenant, "timezone", "Europe/Moscow") or "Europe/Moscow"
+        when = booking.preferred_time_range or ""
+        if booking.slot_start:
+            try:
+                from zoneinfo import ZoneInfo
+                local = booking.slot_start.astimezone(ZoneInfo(tz_name))
+                when = local.strftime("%d.%m.%Y %H:%M")
+            except Exception:
+                pass
+        elif booking.preferred_date:
+            when = f"{booking.preferred_date} {booking.preferred_time_range or ''}".strip()
+        parts = [f"Статус: {self._status_label(booking.status)}"]
+        if svc:
+            parts.append(f"Услуга: {svc.name}")
+        parts.append(f"Мастер: {master.display_name if master else '-'}")
+        parts.append(f"Время: {when or '-'}")
+        if include_client:
+            phone = ""
+            if booking.customer_phone_encrypted:
+                try:
+                    from app.core.crypto import decrypt_value
+                    phone = mask_phone(decrypt_value(booking.customer_phone_encrypted))
+                except Exception:
+                    phone = ""
+            parts.append(f"Клиент: {booking.customer_name_snapshot or '-'} {phone}".strip())
+        return "\n".join(parts)
+
+    def _client_bookings(self, chat_id: int, max_user_id: int, tenant):
+        bookings = self.bookings.list_for_user(tenant.id, max_user_id)
+        if not bookings:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "У вас пока нет заявок.", "attachments": [self._kb([[("Меню","/menu")]])]}]
+        msgs: list[dict[str, Any]] = [{"chat_id": chat_id, "user_id": max_user_id, "text": "Ваши заявки:"}]
+        cancellable = {"awaiting_salon", "pending_confirmation", "confirmed"}
+        for b in bookings[:10]:
+            text = self._booking_summary(b, tenant)
+            msg: dict[str, Any] = {"chat_id": chat_id, "user_id": max_user_id, "text": text}
+            if b.status in cancellable:
+                msg["attachments"] = [self._kb([[("Отменить заявку", f"client:cancel:{b.id}")]])]
+            msgs.append(msg)
+        msgs.append({"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите действие:", "attachments": [self._kb([[("Меню","/menu")]])]})
+        self.db.commit()
+        return msgs
+
+    def _client_cancel_prompt(self, chat_id: int, max_user_id: int, booking_id_raw: str):
+        try:
+            booking_id = uuid.UUID(booking_id_raw)
+        except Exception:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Некорректная заявка.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        booking = self.bookings.get_by_id(booking_id)
+        if booking is None or booking.max_user_id != max_user_id:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка не найдена.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        tenant = self.tenants.get_by_id(booking.tenant_id)
+        if tenant is None:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка не найдена.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        if booking.status not in {"awaiting_salon","pending_confirmation","confirmed"}:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявку нельзя отменить: {self._status_label(booking.status)}", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        self.db.commit()
+        return [{
+            "chat_id": chat_id, "user_id": max_user_id,
+            "text": "Отменить эту заявку?\n\n" + self._booking_summary(booking, tenant),
+            "attachments": [self._kb([[("Да, отменить", f"client:cancel_confirm:{booking.id}")],[("Нет", "client:bookings")]])],
+        }]
+
+    def _client_cancel_confirm(self, chat_id: int, max_user_id: int, booking_id_raw: str):
+        try:
+            booking_id = uuid.UUID(booking_id_raw)
+        except Exception:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Некорректная заявка.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        booking = self.bookings.get_by_id(booking_id)
+        if booking is None or booking.max_user_id != max_user_id:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка не найдена.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        tenant = self.tenants.get_by_id(booking.tenant_id)
+        if tenant is None:
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка не найдена.", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+
+        updated = self.bookings.transition_status(
+            tenant_id=booking.tenant_id,
+            booking_id=booking.id,
+            from_status=["awaiting_salon", "pending_confirmation", "confirmed"],
+            to_status="cancelled",
+        )
+        if updated is None:
+            self.db.refresh(booking)
+            self.db.commit()
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявка уже обработана: {self._status_label(booking.status)}", "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]}]
+        booking = updated
+
+        owner_msgs: list[dict[str, Any]] = []
+        summary = self._booking_summary(booking, tenant, include_client=True)
+        for owner in self.members.list_active_owners(booking.tenant_id):
+            payload = {"user_id": owner.max_user_id, "text": f"Клиент отменил заявку\n\n{summary}", "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]}
+            self.outbox.enqueue(tenant_id=booking.tenant_id, chat_id=owner.max_user_id, payload=payload, dedupe_key=f"booking:{booking.id}:cancelled_by_client:{owner.max_user_id}")
+            owner_msgs.append({"chat_id": owner.max_user_id, "user_id": owner.max_user_id, **payload, "queued": True})
+        self.db.commit()
+        return [
+            {"chat_id": chat_id, "user_id": max_user_id, "text": "Заявка отменена.\n\n" + self._booking_summary(booking, tenant), "attachments": [self._kb([[("Мои заявки","client:bookings"),("Меню","/menu")]])]},
+            *owner_msgs,
+        ]
 
     def _owner_change_booking_status(self, chat_id: int, max_user_id: int, cmd: str, booking_id_raw: str):
         try:
@@ -1428,53 +1530,57 @@ class DialogService:
         if member is None or member.role != "owner":
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Недостаточно прав."}]
 
-        from_statuses = ["awaiting_salon", "pending_confirmation"]
-        updated = None
-        for fs in from_statuses:
-            updated = self.bookings.transition_status(
-                tenant_id=booking.tenant_id,
-                booking_id=booking.id,
-                from_status=fs,
-                to_status="confirmed" if cmd == "owner:confirm" else "rejected",
-            )
-            if updated is not None:
-                break
+        tenant = self.tenants.get_by_id(booking.tenant_id)
+        if cmd == "owner:cancel":
+            if booking.status not in {"awaiting_salon", "pending_confirmation", "confirmed"}:
+                self.db.commit()
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявку нельзя отменить: {self._status_label(booking.status)}", "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]}]
+            back_day = booking.preferred_date or (booking.slot_start.astimezone(__import__("zoneinfo").ZoneInfo(getattr(tenant,"timezone","Europe/Moscow") or "Europe/Moscow")).strftime("%Y-%m-%d") if booking.slot_start and tenant else "")
+            back_payload = f"owner:bookings:{back_day}" if back_day else "owner:bookings"
+            self.db.commit()
+            return [{
+                "chat_id": chat_id, "user_id": max_user_id,
+                "text": "Отменить эту заявку?\n\n" + self._booking_summary(booking, tenant, include_client=True),
+                "attachments": [self._kb([[("Да, отменить", f"owner:cancel_confirm:{booking.id}")],[("Нет", back_payload)]])],
+            }]
+
+        if cmd == "owner:cancel_confirm":
+            from_statuses = ["awaiting_salon", "pending_confirmation", "confirmed"]
+            new_status = "cancelled"
+        elif cmd == "owner:confirm":
+            from_statuses = ["awaiting_salon", "pending_confirmation"]
+            new_status = "confirmed"
+        else:
+            from_statuses = ["awaiting_salon", "pending_confirmation"]
+            new_status = "rejected"
+
+        updated = self.bookings.transition_status(
+            tenant_id=booking.tenant_id,
+            booking_id=booking.id,
+            from_status=from_statuses,
+            to_status=new_status,
+        )
         if updated is None:
             self.db.refresh(booking)
+            self.db.commit()
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявка уже обработана: {self._status_label(booking.status)}"}]
         booking = updated
-        new_status = booking.status
 
-        tenant = self.tenants.get_by_id(booking.tenant_id)
-        tz_name = getattr(tenant, "timezone", "Europe/Moscow") or "Europe/Moscow"
-        svc = self.catalog.get_service(booking.tenant_id, booking.service_id) if booking.service_id else None
-        master = self.catalog.get_master(booking.tenant_id, booking.master_id) if booking.master_id else None
-        when = booking.preferred_time_range or ""
-        if booking.slot_start:
-            try:
-                from zoneinfo import ZoneInfo
-                when = booking.slot_start.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
-            except Exception:
-                pass
-        details = (
-            f"Услуга: {svc.name if svc else '-'}\n"
-            f"Мастер: {master.display_name if master else '-'}\n"
-            f"Дата: {booking.preferred_date or '-'}\n"
-            f"Время: {when or '-'}\n"
-            f"Клиент: {booking.customer_name_snapshot or '-'}"
-        )
-
-        client_text = (
-            f"Ваша заявка подтверждена салоном.\n{details}"
-            if new_status == "confirmed"
-            else f"Заявка отклонена салоном. Выберите другое время /start.\n{details}"
-        )
+        summary = self._booking_summary(booking, tenant, include_client=False)
+        if new_status == "confirmed":
+            client_text = f"Ваша заявка подтверждена салоном.\n\n{summary}"
+        elif new_status == "cancelled":
+            client_text = f"Ваша заявка отменена салоном.\n\n{summary}\n\nЕсли нужно, выберите другое время."
+        else:
+            client_text = f"Заявка отклонена салоном.\n\n{summary}\n\nВыберите другое время: /start."
         self.outbox.enqueue(
             tenant_id=booking.tenant_id,
             chat_id=booking.chat_id,
-            payload={"text": client_text, "user_id": booking.max_user_id},
+            payload={"user_id": booking.max_user_id, "text": client_text, "attachments": [self._kb([[("Меню","/menu")]])]},
+            dedupe_key=f"booking:{booking.id}:status_notify:client:{new_status}",
         )
-        owner_text = f"Заявка переведена в статус: {self._status_label(new_status)}.\n{details}"
+
+        owner_text = f"Статус заявки обновлён: {self._status_label(new_status)}.\n\n{self._booking_summary(booking, tenant, include_client=True)}"
         # Send menu buttons to client after status update
         client_member = self.members.get_by_tenant_user(booking.tenant_id, booking.max_user_id)
         client_is_owner = bool(client_member and client_member.role == "owner")
@@ -1483,11 +1589,13 @@ class DialogService:
             tenant_id=booking.tenant_id,
             chat_id=booking.chat_id,
             payload={"text": client_menu["text"], "user_id": booking.max_user_id, "attachments": client_menu.get("attachments")},
+            dedupe_key=f"booking:{booking.id}:status_menu:client:{new_status}",
         )
         client_menu["queued"] = True
+        self.db.commit()
         return [
-            {"chat_id": chat_id, "user_id": max_user_id, "text": owner_text},
-            {"chat_id": booking.chat_id, "user_id": booking.max_user_id, "text": client_text, "queued": True},
+            {"chat_id": chat_id, "user_id": max_user_id, "text": owner_text, "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]},
+            {"chat_id": booking.chat_id, "user_id": booking.max_user_id, "text": client_text, "attachments": [self._kb([[("Меню","/menu")]])], "queued": True},
             client_menu,
         ]
 
