@@ -300,7 +300,19 @@ class DialogService:
             context={"tenant_slug": tenant.slug, "role": "owner"},
         )
         self.db.commit()
-        return self._handle_start(self.sessions.get(chat_id), chat_id, max_user_id, "/start")
+        return [{
+            "chat_id": chat_id,
+            "user_id": max_user_id,
+            "text": (
+                f"Салон «{tenant.display_name}» создан.\n\n"
+                "Чтобы клиенты могли записываться:\n"
+                "• добавьте услуги;\n"
+                "• добавьте мастеров;\n"
+                "• укажите график работы мастеров и привяжите мастеров к услугам.\n\n"
+                "Сделать это можно в разделе «Услуги и мастера»."
+            ),
+            "attachments": [self._kb([[("Услуги и мастера", "owner:catalog")], [("Ссылка для клиента", "owner:copy_link")], [("Меню", "/menu")]])],
+        }]
 
     def _handle_admin_token(self, session, chat_id: int, max_user_id: int, text: str):
         token = text.strip()
