@@ -1843,7 +1843,7 @@ class DialogService:
         if step == sm.OWNER_SCHEDULE_DAYS:
             if text == "oc:wd:next":
                 if not ctx.get("wd_sel"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите хотя бы один рабочий день.", self._weekday_rows([]))
-                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_START,ctx,"Время начала работы (HH:MM):", [[("09:00","09:00"),("10:00","10:00"),("11:00","11:00")],[("Назад","oc:sch:weekly")]])
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_START,ctx,"Время начала работы (HH:MM):", self._schedule_time_rows("06:00","23:00",30, back="oc:sch:weekly", manual="oc:tm:manual"))
             if text.startswith("oc:wd:"):
                 tail=text.split(":")[-1]
                 if tail.lstrip("-").isdigit():
