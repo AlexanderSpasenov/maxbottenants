@@ -433,6 +433,7 @@ class DialogService:
         if not rows:
             rows = [[("Нет доступного времени", "date:back")]]
         rows.append([("Другое время", "time:manual"), ("Другая дата", "date:back")])
+        rows.append([("Назад", "back:master"), ("Меню", "/menu")])
         return rows
 
     @staticmethod
@@ -580,6 +581,19 @@ class DialogService:
         if step == sm.CHOOSE_SLOT:
             return self._choose_slot(session, tenant, chat_id, max_user_id, text, ctx)
         if step == sm.ENTER_DATE:
+            if text in {"back:master","back"}:
+                session.current_step = sm.CHOOSE_MASTER
+                session.context = ctx
+                self.db.add(session); self.db.commit()
+                masters = [uuid.UUID(m) for m in ctx.get("masters", [])]
+                active = self.catalog.list_active_masters(tenant.id)
+                rows=[]
+                for i, mid in enumerate(masters, start=1):
+                    m = next((x for x in active if x.id == mid), None)
+                    rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+                rows.append([("Любой мастер", str(len(masters)+1))])
+                rows.append([("Назад","back:service"),("Меню","/menu")])
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
             if text == "date:manual":
                 self.db.commit()
                 return [{
@@ -632,16 +646,30 @@ class DialogService:
                 "attachments": [self._kb(self._time_rows(getattr(tenant, "timezone", "Europe/Moscow"), normalized, tenant=tenant, ctx=ctx))],
             }]
         if step == sm.ENTER_TIME:
+            if text in {"back:master","back"}:
+                session.current_step = sm.CHOOSE_MASTER
+                session.context = ctx
+                self.db.add(session); self.db.commit()
+                masters = [uuid.UUID(m) for m in ctx.get("masters", [])]
+                active = self.catalog.list_active_masters(tenant.id)
+                rows=[]
+                for i, mid in enumerate(masters, start=1):
+                    m = next((x for x in active if x.id == mid), None)
+                    rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+                rows.append([("Любой мастер", str(len(masters)+1))])
+                rows.append([("Назад","back:service"),("Меню","/menu")])
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
             if text == "date:back":
                 session.current_step = sm.ENTER_DATE
                 session.context = ctx
                 self.db.add(session)
                 self.db.commit()
-                return [{
-                    "chat_id": chat_id, "user_id": max_user_id,
-                    "text": "Выберите дату:",
-                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
-                }]
+                date_rows = self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx)
+                if date_rows and date_rows[-1] == [("Другая дата", "date:manual")]:
+                    date_rows = date_rows[:-1] + [[("Другая дата", "date:manual")], [("Назад","back:master"),("Меню","/menu")]]
+                else:
+                    date_rows = date_rows + [[("Назад","back:master"),("Меню","/menu")]]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите дату:", "attachments": [self._kb(date_rows)]}]
             if text == "time:manual":
                 self.db.commit()
                 return [{
@@ -800,14 +828,24 @@ class DialogService:
             rows.append([(m.display_name[:60], str(i))])
         any_idx = str(len(masters) + 1)
         rows.append([("Любой мастер", any_idx)])
+        rows.append([("Назад", "back:service"), ("Меню", "/menu")])
         return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера:", "attachments": [self._kb(rows)]}]
 
     def _choose_master(self, session, tenant, chat_id: int, text: str, ctx: dict[str, Any], user_id: int | None = None):
         uid = user_id or ctx.get("max_user_id")
         masters = [uuid.UUID(m) for m in ctx.get("masters", [])]
+        if text in {"back:service", "back"}:
+            return self._start_booking(session, tenant, chat_id, max_user_id=uid, admin_created=bool(ctx.get("admin_created")))
         if not text.isdigit():
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": uid, "text": "Отправьте номер мастера."}]
+            rows = []
+            active = self.catalog.list_active_masters(tenant.id)
+            for i, mid in enumerate(masters, start=1):
+                m = next((x for x in active if x.id == mid), None)
+                rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+            rows.append([("Любой мастер", str(len(masters)+1))])
+            rows.append([("Назад", "back:service"), ("Меню", "/menu")])
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера кнопкой:", "attachments": [self._kb(rows)]}]
         idx = int(text) - 1
         if idx == len(masters):
             ctx["master_id"] = None
@@ -829,11 +867,12 @@ class DialogService:
                 "chat_id": chat_id, "user_id": uid,
                 "text": "Для online_booking выберите конкретного мастера.",
             }]
-        return [{
-            "chat_id": chat_id, "user_id": uid,
-            "text": "Выберите дату:",
-            "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
-        }]
+        date_rows = self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx)
+        if date_rows and date_rows[-1] == [("Другая дата", "date:manual")]:
+            date_rows = date_rows[:-1] + [ [("Другая дата", "date:manual")], [("Назад","back:master"),("Меню","/menu")] ]
+        else:
+            date_rows = date_rows + [[("Назад","back:master"),("Меню","/menu")]]
+        return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите дату:", "attachments": [self._kb(date_rows)]}]
 
     def _show_slots(self, session, tenant, chat_id: int, ctx: dict, user_id: int | None = None):
         from datetime import date as date_type
