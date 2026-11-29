@@ -33,6 +33,14 @@ class ScheduleRepository:
             stmt = stmt.where(or_(MasterWorkingHours.master_id == master_id, MasterWorkingHours.master_id.is_(None)))
         return self.db.scalar(stmt.limit(1)) is not None
 
+    def list_weekly_hours_for_master(self, tenant_id: uuid.UUID, master_id: uuid.UUID) -> list[MasterWorkingHours]:
+        stmt = (
+            select(MasterWorkingHours)
+            .where(MasterWorkingHours.tenant_id == tenant_id, MasterWorkingHours.master_id == master_id)
+            .order_by(MasterWorkingHours.weekday, MasterWorkingHours.start_time)
+        )
+        return list(self.db.scalars(stmt).all())
+
     def list_exceptions(
         self, tenant_id: uuid.UUID, master_id: uuid.UUID | None, day: date
     ) -> list[ScheduleException]:
