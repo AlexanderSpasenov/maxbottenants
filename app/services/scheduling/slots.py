@@ -62,6 +62,9 @@ def get_available_slots(
         if wh_rows:
             windows = [(r.start_time, r.end_time) for r in wh_rows]
         else:
+            # If schedule is configured at all, missing day means closed.
+            if schedule_repo.has_any_working_hours(tenant_id, master_id):
+                continue
             windows = [(time(10, 0), time(18, 0))]
 
         exceptions = schedule_repo.list_exceptions(tenant_id, master_id, day)

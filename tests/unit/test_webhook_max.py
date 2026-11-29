@@ -33,7 +33,10 @@ def _cleanup(app, original_repo):
     app.dependency_overrides.clear()
 
 
-def test_webhook_max_accepts_payload_without_secret(client):
+def test_webhook_max_accepts_payload_without_secret(client, monkeypatch):
+    monkeypatch.setenv("MAX_WEBHOOK_SECRET", "")
+    from app.core.config import get_settings
+    get_settings.cache_clear()
     app = client.app
     original = _override_db(app, created=True)
     try:
@@ -47,10 +50,14 @@ def test_webhook_max_accepts_payload_without_secret(client):
         assert body["duplicate"] is False
         assert "event_key" in body
     finally:
+        get_settings.cache_clear()
         _cleanup(app, original)
 
 
-def test_webhook_max_duplicate_returns_duplicate_flag(client):
+def test_webhook_max_duplicate_returns_duplicate_flag(client, monkeypatch):
+    monkeypatch.setenv("MAX_WEBHOOK_SECRET", "")
+    from app.core.config import get_settings
+    get_settings.cache_clear()
     app = client.app
     original = _override_db(app, created=False)
     try:
@@ -63,6 +70,7 @@ def test_webhook_max_duplicate_returns_duplicate_flag(client):
         assert body["ok"] is True
         assert body["duplicate"] is True
     finally:
+        get_settings.cache_clear()
         _cleanup(app, original)
 
 

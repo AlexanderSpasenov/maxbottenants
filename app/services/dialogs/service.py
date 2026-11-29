@@ -14,6 +14,7 @@ from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.customer_profile_repository import CustomerProfileRepository
 from app.repositories.dialog_session_repository import DialogSessionRepository
 from app.repositories.outbox_repository import OutboxRepository
+from app.repositories.schedule_repository import ScheduleRepository
 from app.repositories.tenant_link_repository import TenantLinkRepository
 from app.repositories.tenant_member_repository import TenantMemberRepository
 from app.repositories.tenant_repository import TenantRepository
@@ -33,6 +34,7 @@ class DialogService:
         self.bookings = BookingRepository(db)
         self.customers = CustomerProfileRepository(db)
         self.outbox = OutboxRepository(db)
+        self.schedule = ScheduleRepository(db)
 
     def handle_event(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         event_type = str(payload.get("update_type") or "unknown")
@@ -460,7 +462,7 @@ class DialogService:
     def _menu_message(self, chat_id: int, tenant_name: str, user_id: int | None = None, is_owner: bool = False, tenant=None) -> dict[str, Any]:
         if is_owner:
             rows = [[("Записать клиента", "1"), ("Заявки салона", "owner:bookings")], [("Мои заявки", "2")]]
-            rows.append([("Ссылка для клиента", "owner:copy_link")])
+            rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и мастера", "owner:catalog")])
         else:
             rows = [[("Записаться", "1"), ("Мои заявки", "2")]]
         msg: dict[str, Any] = {
@@ -490,6 +492,10 @@ class DialogService:
             return self._choose_tenant(session, chat_id, max_user_id, text)
 
         tenant = self._resolve_tenant(session)
+        if step and str(step).startswith("owner_"):
+            owner_tenant = tenant or self._owner_tenant(max_user_id)
+            return self._handle_owner_catalog_step(session, owner_tenant, chat_id, max_user_id, text, step, ctx)
+
         if tenant is None:
             session.current_step = sm.START
             session.context = {}
@@ -1104,6 +1110,11 @@ class DialogService:
                 "text": f"Ссылка для клиентов салона «{tenant.display_name}»:\n{link}\n\nНажмите и удерживайте ссылку, чтобы скопировать.",
                 "attachments": [self._kb([[("Меню", "/menu")]])],
             }]
+        if text == "owner:catalog":
+            tenant = self._owner_tenant(max_user_id)
+            if tenant is None:
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец салона."}]
+            return self._owner_catalog_menu(chat_id, max_user_id, tenant)
         if text.startswith("owner:bookings:"):
             day = text.split(":", 2)[2]
             return self._owner_bookings_for_day(chat_id, max_user_id, day)
@@ -1387,6 +1398,295 @@ class DialogService:
             return None
         return t.strftime("%H:%M")
 
+
+    # --- Owner catalog wizard ---
+    def _owner_catalog_menu(self, chat_id: int, max_user_id: int, tenant):
+        self.sessions.upsert(chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id, current_step=sm.OWNER_CATALOG_MENU, context={"tenant_slug": tenant.slug, "role":"owner"})
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги и мастера: выберите раздел.","attachments":[self._kb([
+            [("Услуги","oc:services"),("Мастера","oc:masters")],
+            [("Расписание/закрытие","oc:schedule")],
+            [("Меню","/menu")],
+        ])]}]
+
+    def _owner_services_list(self, chat_id, max_user_id, tenant):
+        svcs = self.catalog.list_all_services(tenant.id)
+        rows=[[("➕ Добавить услугу","oc:svc:add")]]
+        for svc in svcs[:20]:
+            mark="✅" if svc.is_active else "⛔"
+            rows.append([(f"{mark} {svc.name} · {int(svc.price or 0)}₽ · {svc.duration_minutes}мин","oc:svc:edit:"+str(svc.id))])
+        rows.append([("Назад","owner:catalog")])
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SERVICE_LIST,context={"tenant_slug":tenant.slug,"role":"owner"})
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги салона:","attachments":[self._kb(rows)]}]
+
+    def _owner_masters_list(self, chat_id, max_user_id, tenant):
+        masters = self.catalog.list_all_masters(tenant.id)
+        rows=[[("➕ Добавить мастера","oc:mst:add")]]
+        for m in masters[:20]:
+            mark="✅" if m.is_active else "⛔"
+            rows.append([(f"{mark} {m.display_name}","oc:mst:edit:"+str(m.id))])
+        rows.append([("Назад","owner:catalog")])
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_MASTER_LIST,context={"tenant_slug":tenant.slug,"role":"owner"})
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Мастера салона:","attachments":[self._kb(rows)]}]
+
+    def _owner_schedule_master_list(self, chat_id, max_user_id, tenant):
+        masters = self.catalog.list_active_masters(tenant.id)
+        if not masters:
+            self.db.commit()
+            return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Сначала добавьте мастера.","attachments":[self._kb([[("К мастерам","oc:masters")],[("Назад","owner:catalog")]])]}]
+        rows=[[(m.display_name,"oc:sch:m:"+str(m.id))] for m in masters[:30]]
+        rows.append([("Назад","owner:catalog")])
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SCHEDULE_MASTER,context={"tenant_slug":tenant.slug,"role":"owner"})
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Выберите мастера для расписания/закрытий:","attachments":[self._kb(rows)]}]
+
+    def _owner_schedule_menu(self, chat_id, max_user_id, tenant, master_id):
+        m=self.catalog.get_master(tenant.id, uuid.UUID(master_id))
+        if not m: return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
+        ctx={"tenant_slug":tenant.slug,"role":"owner","sch_master_id":str(m.id),"sch_master_name":m.display_name}
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SCHEDULE_MENU,context=ctx)
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":f"Мастер: {m.display_name}\nЧто настроить?","attachments":[self._kb([
+            [("Недельный график","oc:sch:weekly")],
+            [("Закрыть день/время","oc:sch:close")],
+            [("Список закрытий","oc:sch:list")],
+            [("К мастерам","oc:schedule"),("Меню","/menu")],
+        ])]}]
+
+    def _owner_catalog_set_step(self, chat_id, max_user_id, tenant, step, ctx, text, kb_rows=None):
+        ctx = {**ctx, "tenant_slug": tenant.slug, "role":"owner"}
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=step,context=ctx)
+        self.db.commit()
+        msg={"chat_id":chat_id,"user_id":max_user_id,"text":text}
+        if kb_rows: msg["attachments"]=[self._kb(kb_rows)]
+        return [msg]
+
+    @staticmethod
+    def _parse_hhmm(text):
+        try:
+            return __import__("datetime").datetime.strptime((text or "").strip(), "%H:%M").time()
+        except Exception:
+            return None
+
+    def _weekday_rows(self, selected):
+        names=["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]
+        rows=[]; row=[]
+        for i,n in enumerate(names):
+            mark="☑" if i in set(selected) else "☐"
+            row.append((f"{mark} {n}", f"oc:wd:{i}"))
+            if len(row)==4: rows.append(row); row=[]
+        if row: rows.append(row)
+        rows.append([("Далее","oc:wd:next"),("Отмена","owner:catalog")])
+        return rows
+
+    def _owner_exception_list(self, chat_id, max_user_id, tenant, ctx):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo(getattr(tenant,"timezone","Europe/Moscow") or "Europe/Moscow")
+        today=datetime.now(tz).date()
+        exs=self.schedule.list_exceptions_for_master(tenant.id, uuid.UUID(ctx["sch_master_id"]), today, limit=15)
+        rows=[]; lines=[f"Закрытия: {ctx.get('sch_master_name','мастер')}"]
+        if not exs: lines.append("Нет будущих закрытий.")
+        for ex in exs:
+            label=f"{ex.date.isoformat()} {ex.start_time.strftime('%H:%M')}-{ex.end_time.strftime('%H:%M')}" + (" весь день" if ex.type=='day_off' else "")
+            lines.append("• "+label)
+            rows.append([(f"Убрать {label[:28]}","oc:ex:del:"+str(ex.id))])
+        rows.append([("Назад","oc:sch:m:"+ctx["sch_master_id"])])
+        self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_EXCEPTION_LIST,context=ctx)
+        self.db.commit()
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"\n".join(lines[:20]),"attachments":[self._kb(rows)]}]
+
+    def _handle_owner_catalog_step(self, session, tenant, chat_id, max_user_id, text, step, ctx):
+        if tenant is None:
+            self.db.commit(); return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Сессия устарела. /start"}]
+        if text == "/menu":
+            self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.MENU,context={"tenant_slug":tenant.slug,"role":"owner"})
+            self.db.commit(); return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=True)]
+        if step == sm.OWNER_CATALOG_MENU:
+            if text == "oc:services": return self._owner_services_list(chat_id,max_user_id,tenant)
+            if text == "oc:masters": return self._owner_masters_list(chat_id,max_user_id,tenant)
+            if text == "oc:schedule": return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
+            return self._owner_catalog_menu(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_SERVICE_LIST:
+            if text == "oc:svc:add":
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_NAME,{},"Введите название услуги:", [[("Отмена","oc:services")]])
+            if text.startswith("oc:svc:edit:"):
+                sid=text.split(":")[-1]; svc=self.catalog.get_service(tenant.id, uuid.UUID(sid))
+                if not svc: return self._owner_services_list(chat_id,max_user_id,tenant)
+                c={"svc_id":sid}
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_LIST,c,
+                    f"Услуга: {svc.name}\nЦена: {int(svc.price or 0)}₽\nДлительность: {svc.duration_minutes} мин\nБуфер: {svc.buffer_minutes} мин\nСтатус: {'активна' if svc.is_active else 'скрыта'}",
+                    [[("Переименовать","oc:svc:ren"),("Цена","oc:svc:price")],[("Длительность","oc:svc:dur"),("Буфер","oc:svc:buf")],[("Мастера","oc:svc:masters"),("Вкл/Скрыть","oc:svc:toggle")],[("Назад","oc:services")]])
+            if text == "oc:svc:ren" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_NAME,{"svc_id":ctx["svc_id"],"edit":True},"Введите новое название услуги:", [[("Отмена","oc:services")]])
+            if text == "oc:svc:price" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_PRICE,{"svc_id":ctx["svc_id"],"edit":True},"Введите цену в рублях (например 1500):", [[("Отмена","oc:services")]])
+            if text == "oc:svc:dur" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_DURATION,{"svc_id":ctx["svc_id"],"edit":True},"Введите длительность в минутах:", [[("30","30"),("45","45"),("60","60")],[("90","90"),("120","120")],[("Отмена","oc:services")]])
+            if text == "oc:svc:buf" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_BUFFER,{"svc_id":ctx["svc_id"],"edit":True},"Буфер в минутах:", [[("0","0"),("10","10"),("15","15")],[("30","30")],[("Отмена","oc:services")]])
+            if text == "oc:svc:toggle" and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"]))
+                if svc: self.catalog.update_service(svc, is_active=not svc.is_active); self.db.commit()
+                return self._owner_services_list(chat_id,max_user_id,tenant)
+            if text == "oc:svc:masters" and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"])); all_m=self.catalog.list_active_masters(tenant.id)
+                selected={str(m.id) for m in self.catalog.list_service_masters(tenant.id, svc.id)} if svc else set()
+                nctx={"svc_id":ctx["svc_id"],"ms_sel":list(selected)}
+                rows=[]
+                for m in all_m[:20]:
+                    mark="☑" if str(m.id) in selected else "☐"; rows.append([(f"{mark} {m.display_name}","oc:ms:tg:"+str(m.id))])
+                rows.append([("Готово","oc:ms:done"),("Отмена","oc:services")])
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Выберите мастеров для услуги:", rows)
+            return self._owner_services_list(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_SERVICE_NAME:
+            name=(text or "").strip()
+            if len(name)<2: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Название слишком короткое. Введите название услуги:", [[("Отмена","oc:services")]])
+            if ctx.get("edit") and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"]))
+                if svc: self.catalog.update_service(svc, name=name[:255])
+                self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            ctx["svc_name"]=name[:255]
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_PRICE,ctx,"Введите цену в рублях (например 1500):", [[("Отмена","oc:services")]])
+        if step == sm.OWNER_SERVICE_PRICE:
+            digits="".join(ch for ch in text if ch.isdigit())
+            if not digits: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите цену числом:", [[("Отмена","oc:services")]])
+            ctx["svc_price"]=int(digits)
+            if ctx.get("edit") and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"]))
+                if svc: self.catalog.update_service(svc, price=ctx["svc_price"])
+                self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_DURATION,ctx,"Длительность в минутах:", [[("30","30"),("45","45"),("60","60")],[("90","90"),("120","120")],[("Отмена","oc:services")]])
+        if step == sm.OWNER_SERVICE_DURATION:
+            try: dur=int("".join(ch for ch in text if ch.isdigit()))
+            except: dur=0
+            if dur<5 or dur>480: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите длительность 5-480 мин:", [[("30","30"),("60","60"),("90","90")],[("Отмена","oc:services")]])
+            ctx["svc_dur"]=dur
+            if ctx.get("edit") and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"]))
+                if svc: self.catalog.update_service(svc, duration_minutes=dur)
+                self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_BUFFER,ctx,"Буфер после услуги (мин):", [[("0","0"),("10","10"),("15","15")],[("30","30")],[("Отмена","oc:services")]])
+        if step == sm.OWNER_SERVICE_BUFFER:
+            try: buf=int("".join(ch for ch in text if ch.isdigit()))
+            except: buf=-1
+            if buf<0 or buf>180: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите буфер 0-180 мин:", [[("0","0"),("10","10"),("15","15")]])
+            if ctx.get("edit") and ctx.get("svc_id"):
+                svc=self.catalog.get_service(tenant.id, uuid.UUID(ctx["svc_id"]))
+                if svc: self.catalog.update_service(svc, buffer_minutes=buf)
+                self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            svc=self.catalog.create_service(tenant.id,name=ctx["svc_name"],price=ctx["svc_price"],duration_minutes=ctx["svc_dur"],buffer_minutes=buf)
+            all_m=self.catalog.list_active_masters(tenant.id)
+            if not all_m: self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            nctx={"svc_id":str(svc.id),"ms_sel":[]}
+            rows=[]
+            for m in all_m[:20]: rows.append([(f"☐ {m.display_name}","oc:ms:tg:"+str(m.id))])
+            rows.append([("Готово","oc:ms:done"),("Пропустить","oc:services")])
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Услуга создана. Выберите мастеров:", rows)
+        if step == sm.OWNER_SERVICE_MASTERS:
+            if text.startswith("oc:ms:tg:"):
+                mid=text.split(":")[-1]; sel=set(ctx.get("ms_sel") or [])
+                if mid in sel: sel.remove(mid)
+                else: sel.add(mid)
+                ctx["ms_sel"]=list(sel)
+                rows=[]
+                for m in self.catalog.list_active_masters(tenant.id)[:20]:
+                    mark="☑" if str(m.id) in sel else "☐"; rows.append([(f"{mark} {m.display_name}","oc:ms:tg:"+str(m.id))])
+                rows.append([("Готово","oc:ms:done"),("Отмена","oc:services")])
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите мастеров для услуги:", rows)
+            if text == "oc:ms:done":
+                mids=[uuid.UUID(x) for x in (ctx.get("ms_sel") or [])]
+                self.catalog.set_service_masters(tenant.id, uuid.UUID(ctx["svc_id"]), mids)
+                self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
+            return self._owner_services_list(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_MASTER_LIST:
+            if text == "oc:mst:add": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{},"Введите имя мастера:", [[("Отмена","oc:masters")]])
+            if text.startswith("oc:mst:edit:"):
+                mid=text.split(":")[-1]; m=self.catalog.get_master(tenant.id, uuid.UUID(mid))
+                if not m: return self._owner_masters_list(chat_id,max_user_id,tenant)
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_LIST,{"mst_id":mid},
+                    f"Мастер: {m.display_name}\nСтатус: {'активен' if m.is_active else 'скрыт'}",
+                    [[("Переименовать","oc:mst:ren"),("Вкл/Скрыть","oc:mst:toggle")],[("Назад","oc:masters")]])
+            if text == "oc:mst:ren" and ctx.get("mst_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{"mst_id":ctx["mst_id"],"edit":True},"Введите новое имя мастера:", [[("Отмена","oc:masters")]])
+            if text == "oc:mst:toggle" and ctx.get("mst_id"):
+                m=self.catalog.get_master(tenant.id, uuid.UUID(ctx["mst_id"]))
+                if m: self.catalog.update_master(m, is_active=not m.is_active); self.db.commit()
+                return self._owner_masters_list(chat_id,max_user_id,tenant)
+            return self._owner_masters_list(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_MASTER_NAME:
+            name=(text or "").strip()
+            if len(name)<2: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите имя мастера (мин. 2 символа):", [[("Отмена","oc:masters")]])
+            if ctx.get("edit") and ctx.get("mst_id"):
+                m=self.catalog.get_master(tenant.id, uuid.UUID(ctx["mst_id"]))
+                if m: self.catalog.update_master(m, display_name=name[:255]); self.db.commit()
+                return self._owner_masters_list(chat_id,max_user_id,tenant)
+            self.catalog.create_master(tenant.id, display_name=name[:255]); self.db.commit()
+            return self._owner_masters_list(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_SCHEDULE_MASTER:
+            if text.startswith("oc:sch:m:"): return self._owner_schedule_menu(chat_id,max_user_id,tenant,text.split(":")[-1])
+            return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
+        if step == sm.OWNER_SCHEDULE_MENU:
+            mid=ctx.get("sch_master_id")
+            if not mid: return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
+            if text == "oc:sch:weekly": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_DAYS,{**ctx,"wd_sel":[]}, "Выберите рабочие дни, затем «Далее»:", self._weekday_rows([]))
+            if text == "oc:sch:close": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_DATE,ctx,"Выберите дату для закрытия:", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14))
+            if text == "oc:sch:list": return self._owner_exception_list(chat_id,max_user_id,tenant,ctx)
+            if text in {"oc:schedule","owner:catalog"}: return self._owner_schedule_master_list(chat_id,max_user_id,tenant)
+            return self._owner_schedule_menu(chat_id,max_user_id,tenant,mid)
+        if step == sm.OWNER_SCHEDULE_DAYS:
+            if text.startswith("oc:wd:"):
+                d=int(text.split(":")[-1]); sel=set(ctx.get("wd_sel") or [])
+                if d in sel: sel.remove(d)
+                else: sel.add(d)
+                ctx["wd_sel"]=sorted(sel)
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите рабочие дни, затем «Далее»:", self._weekday_rows(ctx["wd_sel"]))
+            if text == "oc:wd:next":
+                if not ctx.get("wd_sel"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите хотя бы один рабочий день.", self._weekday_rows([]))
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_START,ctx,"Время начала работы (HH:MM):", [[("09:00","09:00"),("10:00","10:00"),("11:00","11:00")],[("Назад","oc:sch:weekly")]])
+            return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
+        if step == sm.OWNER_SCHEDULE_START:
+            t=self._parse_hhmm(text)
+            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите время HH:MM, например 10:00", [[("09:00","09:00"),("10:00","10:00")]])
+            ctx["wh_start"]=text.strip()
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SCHEDULE_END,ctx,"Время окончания работы (HH:MM):", [[("18:00","18:00"),("19:00","19:00"),("20:00","20:00")]])
+        if step == sm.OWNER_SCHEDULE_END:
+            te=self._parse_hhmm(text); ts=self._parse_hhmm(ctx.get("wh_start",""))
+            if not te or not ts or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. HH:MM:", [[("18:00","18:00"),("19:00","19:00"),("20:00","20:00")]])
+            rows=[{"weekday":wd,"start_time":ts,"end_time":te,"is_working":wd in set(ctx.get("wd_sel") or [])} for wd in range(7)]
+            self.schedule.replace_weekly_hours(tenant.id, uuid.UUID(ctx["sch_master_id"]), rows); self.db.commit()
+            return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx["sch_master_id"])
+        if step == sm.OWNER_EXCEPTION_DATE:
+            if text == "date:manual": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите дату YYYY-MM-DD:", [[("Назад","oc:sch:close_back")]])
+            if text == "oc:sch:close_back": return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
+            day=self._normalize_date(text)
+            if not day: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Неверная дата. Выберите кнопку или YYYY-MM-DD.", self._date_rows(getattr(tenant,"timezone","Europe/Moscow"),14))
+            ctx["ex_date"]=day
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_TYPE,ctx,f"Дата {day}. Что закрыть?", [[("Весь день","oc:ex:dayoff")],[("Интервал времени","oc:ex:block")],[("Назад","oc:sch:close_back")]])
+        if step == sm.OWNER_EXCEPTION_TYPE:
+            if text == "oc:sch:close_back": return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
+            if text == "oc:ex:dayoff":
+                from datetime import time as dtime, datetime as dt
+                day=dt.strptime(ctx["ex_date"],"%Y-%m-%d").date()
+                self.schedule.add_exception(tenant.id, uuid.UUID(ctx["sch_master_id"]), day=day, start_time=dtime(0,0), end_time=dtime(23,59), exc_type="day_off", comment="day off")
+                self.db.commit(); return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx["sch_master_id"])
+            if text == "oc:ex:block": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_START,ctx,"Время начала закрытия (HH:MM):", [[("12:00","12:00"),("13:00","13:00"),("14:00","14:00")]])
+            return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
+        if step == sm.OWNER_EXCEPTION_START:
+            t=self._parse_hhmm(text)
+            if not t: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите HH:MM:", [[("12:00","12:00"),("13:00","13:00")]])
+            ctx["ex_start"]=text.strip()
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_EXCEPTION_END,ctx,"Время окончания закрытия (HH:MM):", [[("15:00","15:00"),("16:00","16:00"),("18:00","18:00")]])
+        if step == sm.OWNER_EXCEPTION_END:
+            ts=self._parse_hhmm(ctx.get("ex_start","")); te=self._parse_hhmm(text)
+            if not ts or not te or te<=ts: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Конец должен быть позже начала. HH:MM:", [[("15:00","15:00"),("16:00","16:00")]])
+            from datetime import datetime as dt
+            day=dt.strptime(ctx["ex_date"],"%Y-%m-%d").date()
+            self.schedule.add_exception(tenant.id, uuid.UUID(ctx["sch_master_id"]), day=day, start_time=ts, end_time=te, exc_type="blocked", comment="manual block")
+            self.db.commit(); return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx["sch_master_id"])
+        if step == sm.OWNER_EXCEPTION_LIST:
+            if text.startswith("oc:ex:del:"):
+                self.schedule.delete_exception(tenant.id, uuid.UUID(text.split(":")[-1])); self.db.commit()
+                return self._owner_exception_list(chat_id,max_user_id,tenant,ctx)
+            return self._owner_schedule_menu(chat_id,max_user_id,tenant,ctx.get("sch_master_id"))
+        self.db.commit(); return self._owner_catalog_menu(chat_id,max_user_id,tenant)
     @staticmethod
     def _normalize_phone(value: str) -> str | None:
         digits = "".join(ch for ch in value if ch.isdigit())
