@@ -168,13 +168,13 @@ class DialogService:
             self.sessions.upsert(chat_id=chat_id, max_user_id=max_user_id, current_step=sm.CHOOSE_ROLE, context=ctx)
         self.db.commit()
         text = (
-            "БьютиЗапись — бот для записи в салон.\n"
+            "БьютиЗапись — бот для записи к исполнителю услуги.\n"
             "Клиенты могут выбрать услугу и время, администраторы — управлять заявками и записывать клиентов.\n\n"
             "Кто вы?"
         )
-        rows = [[("Я клиент", "role:client"), ("Я администратор салона", "role:owner")]]
+        rows = [[("Я клиент", "role:client"), ("Я администратор", "role:owner")]]
         if not tenants:
-            text += "\n\nПока нет активных салонов. Администратор может зарегистрировать новый салон."
+            text += "\n\nПока нет активных исполнителей услуг. Администратор может зарегистрировать нового исполнителя услуги."
         return [{
             "chat_id": chat_id,
             "user_id": max_user_id,
@@ -200,7 +200,7 @@ class DialogService:
             session.context = {"role": "client"}
             self.db.add(session)
             self.db.commit()
-            lines = ["Выберите салон:"]
+            lines = ["Выберите исполнителя услуги:"]
             rows = []
             for i, t in enumerate(tenants, start=1):
                 rows.append([(f"{i}. {t.display_name}", str(i))])
@@ -213,9 +213,9 @@ class DialogService:
             self.db.commit()
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
-                "text": "Вы не авторизовывались ранее, необходимо зарегистрировать салон",
+                "text": "Вы не авторизовывались ранее, необходимо зарегистрировать исполнителя услуги",
                 "attachments": [self._kb([
-                    [("Зарегистрировать салон", "role:register")],
+                    [("Зарегистрировать исполнителя услуги", "role:register")],
                     [("Назад", "role:back")],
                 ])],
             }]
@@ -230,7 +230,7 @@ class DialogService:
         return [{
             "chat_id": chat_id, "user_id": max_user_id,
             "text": "Выберите вариант кнопкой:",
-            "attachments": [self._kb([[("Я клиент", "role:client"), ("Я администратор салона", "role:owner")]])],
+            "attachments": [self._kb([[("Я клиент", "role:client"), ("Я администратор", "role:owner")]])],
         }]
 
     CITY_TZ = {
@@ -270,27 +270,27 @@ class DialogService:
             context={"register_salon": True},
         )
         self.db.commit()
-        return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите название салона:"}]
+        return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите название исполнителя услуги:"}]
 
     def _handle_register_salon_name(self, session, chat_id: int, max_user_id: int, text: str):
         name = (text or "").strip()
         if len(name) < 2:
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Название слишком короткое. Введите название салона:"}]
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Название слишком короткое. Введите название исполнителя услуги:"}]
         if len(name) > 255:
             name = name[:255].strip()
         session.current_step = sm.REGISTER_SALON_CITY
         session.context = {"register_salon": True, "register_name": name}
         self.db.add(session)
         self.db.commit()
-        return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите город салона (например: Москва, Казань, Екатеринбург):"}]
+        return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите город (например: Москва, Казань, Екатеринбург):"}]
 
     def _handle_register_salon_city(self, session, chat_id: int, max_user_id: int, text: str):
         city = (text or "").strip()
         if len(city) < 2:
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите город салона (например: Москва, Казань):"}]
-        name = str((session.context or {}).get("register_name") or "").strip() or f"Салон {max_user_id}"
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите город (например: Москва, Казань):"}]
+        name = str((session.context or {}).get("register_name") or "").strip() or f"Исполнитель услуги {max_user_id}"
         tz = self._city_timezone(city)
         tenant = self.tenants.create_with_unique_slug(display_name=name, timezone=tz)
         self.members.create(tenant_id=tenant.id, max_user_id=max_user_id, role="owner")
@@ -304,14 +304,14 @@ class DialogService:
             "chat_id": chat_id,
             "user_id": max_user_id,
             "text": (
-                f"Салон «{tenant.display_name}» создан.\n\n"
+                f"Исполнитель услуги «{tenant.display_name}» создан.\n\n"
                 "Чтобы клиенты могли записываться:\n"
                 "• добавьте услуги;\n"
-                "• добавьте мастеров;\n"
-                "• укажите график работы мастеров и привяжите мастеров к услугам.\n\n"
-                "Сделать это можно в разделе «Услуги и мастера»."
+                "• добавьте специалистов;\n"
+                "• укажите график работы специалистов и привяжите специалистов к услугам.\n\n"
+                "Сделать это можно в разделе «Услуги и специалисты»."
             ),
-            "attachments": [self._kb([[("Услуги и мастера", "owner:catalog")], [("Ссылка для клиента", "owner:copy_link")], [("Меню", "/menu")]])],
+            "attachments": [self._kb([[("Услуги и специалисты", "owner:catalog")], [("Ссылка для клиента", "owner:copy_link")], [("Меню", "/menu")]])],
         }]
 
     def _handle_admin_token(self, session, chat_id: int, max_user_id: int, text: str):
@@ -327,8 +327,8 @@ class DialogService:
             self.db.commit()
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
-                "text": "Вы не авторизовывались ранее, необходимо зарегистрировать салон",
-                "attachments": [self._kb([[("Зарегистрировать салон", "role:register")], [("Назад", "role:back")]])],
+                "text": "Вы не авторизовывались ранее, необходимо зарегистрировать исполнителя услуги",
+                "attachments": [self._kb([[("Зарегистрировать исполнителя услуги", "role:register")], [("Назад", "role:back")]])],
             }]
 
         link = self.links.get_by_token(token)
@@ -361,8 +361,8 @@ class DialogService:
         self.db.commit()
         return [{
             "chat_id": chat_id, "user_id": max_user_id,
-            "text": "Идентификатор не найден. Вы не авторизовывались ранее, необходимо зарегистрировать салон",
-            "attachments": [self._kb([[("Зарегистрировать салон", "role:register")], [("Назад", "role:back")]])],
+            "text": "Идентификатор не найден. Вы не авторизовывались ранее, необходимо зарегистрировать исполнителя услуги",
+            "attachments": [self._kb([[("Зарегистрировать исполнителя услуги", "role:register")], [("Назад", "role:back")]])],
         }]
 
     @staticmethod
@@ -472,8 +472,8 @@ class DialogService:
     @staticmethod
     def _status_label(status: str | None) -> str:
         return {
-            "awaiting_salon": "Ожидает подтверждения салона",
-            "pending_confirmation": "Ожидает подтверждения салона",
+            "awaiting_salon": "Ожидает подтверждения исполнителя услуги",
+            "pending_confirmation": "Ожидает подтверждения исполнителя услуги",
             "confirmed": "Подтверждена",
             "rejected": "Отклонена",
             "expired": "Истекла",
@@ -490,13 +490,13 @@ class DialogService:
 
     def _menu_message(self, chat_id: int, tenant_name: str, user_id: int | None = None, is_owner: bool = False, tenant=None) -> dict[str, Any]:
         if is_owner:
-            rows = [[("Записать клиента", "1"), ("Заявки салона", "owner:bookings")], [("Мои заявки", "2")]]
-            rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и мастера", "owner:catalog")])
+            rows = [[("Записать клиента", "1"), ("Все заявки", "owner:bookings")], [("Заявки администратора", "2")]]
+            rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и специалисты", "owner:catalog")])
         else:
             rows = [[("Записаться", "1"), ("Мои заявки", "2")]]
         msg: dict[str, Any] = {
             "chat_id": chat_id,
-            "text": f"Салон: {tenant_name}\nВыберите действие:",
+            "text": f"Исполнитель услуги: {tenant_name}\nВыберите действие:",
             "attachments": [self._kb(rows)],
         }
         if user_id is not None:
@@ -539,7 +539,7 @@ class DialogService:
                 services = self.catalog.list_active_services(tenant.id)
                 if not services:
                     self.db.commit()
-                    return [{"chat_id": chat_id, "user_id": max_user_id, "text": "В салоне пока нет активных услуг."}]
+                    return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Пока нет активных услуг."}]
                 ctx = {
                     "tenant_slug": tenant.slug,
                     "services": [str(s.id) for s in services],
@@ -588,11 +588,11 @@ class DialogService:
                 rows=[]
                 for i, mid in enumerate(masters, start=1):
                     m = next((x for x in active if x.id == mid), None)
-                    rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+                    rows.append([(m.display_name[:60] if m else "Специалист", str(i))])
                 if len(masters) > 1:
-                    rows.append([("Любой мастер", str(len(masters)+1))])
+                    rows.append([("Любой специалист", str(len(masters)+1))])
                 rows.append([("Назад","back:service"),("Меню","/menu")])
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите специалиста:", "attachments":[self._kb(rows)]}]
             if text == "date:manual":
                 self.db.commit()
                 return [{
@@ -629,7 +629,7 @@ class DialogService:
                     self.db.commit()
                     return [{
                         "chat_id": chat_id, "user_id": max_user_id,
-                        "text": "В этот день мастер не работает. Выберите другую дату.",
+                        "text": "В этот день специалист не работает. Выберите другую дату.",
                         "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                     }]
             ctx["preferred_date"] = normalized
@@ -660,11 +660,11 @@ class DialogService:
                 rows=[]
                 for i, mid in enumerate(masters, start=1):
                     m = next((x for x in active if x.id == mid), None)
-                    rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+                    rows.append([(m.display_name[:60] if m else "Специалист", str(i))])
                 if len(masters) > 1:
-                    rows.append([("Любой мастер", str(len(masters)+1))])
+                    rows.append([("Любой специалист", str(len(masters)+1))])
                 rows.append([("Назад","back:service"),("Меню","/menu")])
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите мастера:", "attachments":[self._kb(rows)]}]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Выберите специалиста:", "attachments":[self._kb(rows)]}]
             if text == "date:back":
                 session.current_step = sm.ENTER_DATE
                 session.context = ctx
@@ -719,7 +719,7 @@ class DialogService:
                     conflict = self.bookings.has_conflicting_booking(tenant_id=tenant.id, master_id=master_uuid, slot_start=ws, slot_end=we)
                     if conflict or not self._master_window_available(tenant, master_uuid, ws, we):
                         self.db.commit()
-                        msg = "Это время недоступно у выбранного мастера (закрыто или занято). Выберите другое время."
+                        msg = "Это время недоступно у выбранного специалиста (закрыто или занято). Выберите другое время."
                         return [{
                             "chat_id": chat_id, "user_id": max_user_id,
                             "text": msg,
@@ -786,7 +786,7 @@ class DialogService:
             chosen = self.tenants.get_by_slug(text)
         if chosen is None:
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Отправьте номер или slug салона."}]
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Отправьте номер или идентификатор исполнителя услуги."}]
         self.customers.upsert(tenant_id=chosen.id, max_user_id=max_user_id)
         self.sessions.upsert(
             chat_id=chat_id,
@@ -812,8 +812,16 @@ class DialogService:
         if service is None:
             self.db.commit()
             return [{"chat_id": chat_id, "user_id": uid, "text": "Услуга не найдена. /start"}]
-        masters = self.catalog.list_service_masters(tenant.id, service.id, bookable_only=True)
-        if not masters:
+        linked_masters = self.catalog.list_service_masters(tenant.id, service.id, bookable_only=False)
+        if linked_masters:
+            masters = self.catalog.list_service_masters(tenant.id, service.id, bookable_only=True)
+            if not masters:
+                member = self.members.get_by_tenant_user(tenant.id, uid)
+                role = member.role if member else ctx.get("role", "client")
+                self.sessions.upsert(chat_id=chat_id, max_user_id=uid, current_tenant_id=tenant.id, current_step=sm.MENU, context={"role": role, "tenant_slug": tenant.slug, "max_user_id": uid})
+                self.db.commit()
+                return [{"chat_id": chat_id, "user_id": uid, "text": "У этой услуги есть специалисты, но сейчас у них нет настроенного рабочего расписания. Свяжитесь с исполнителем услуги или выберите другую услугу.", "attachments": [self._kb([[("Меню", "/menu")]])]}]
+        else:
             masters = self.catalog.list_bookable_masters(tenant.id)
         ctx["service_id"] = str(service.id)
         ctx["service_name"] = service.name
@@ -826,16 +834,18 @@ class DialogService:
         self.db.add(session)
         self.db.commit()
         if not masters:
-            self.sessions.upsert(chat_id=chat_id, max_user_id=uid, current_tenant_id=tenant.id, current_step=sm.MENU, context={"role": ctx.get("role","client"), "tenant_slug": ctx.get("tenant_slug"), "max_user_id": uid})
+            member = self.members.get_by_tenant_user(tenant.id, uid)
+            role = member.role if member else ctx.get("role", "client")
+            self.sessions.upsert(chat_id=chat_id, max_user_id=uid, current_tenant_id=tenant.id, current_step=sm.MENU, context={"role": role, "tenant_slug": tenant.slug, "max_user_id": uid})
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": uid, "text": "Сейчас нет мастеров с настроенным расписанием. Попробуйте позже или свяжитесь с салоном.", "attachments": [self._kb([[("Меню","/menu")]])]}]
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Сейчас нет специалистов с настроенным расписанием. Попробуйте позже или свяжитесь с исполнителем услуги.", "attachments": [self._kb([[("Меню", "/menu")]])]}]
         rows = []
         for i, m in enumerate(masters, start=1):
             rows.append([(m.display_name[:60], str(i))])
         if len(masters) > 1:
-            rows.append([("Любой мастер", str(len(masters) + 1))])
+            rows.append([("Любой специалист", str(len(masters) + 1))])
         rows.append([("Назад", "back:service"), ("Меню", "/menu")])
-        return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера:", "attachments": [self._kb(rows)]}]
+        return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите специалиста:", "attachments": [self._kb(rows)]}]
 
     def _booking_services_keyboard(self, tenant):
         services = self.catalog.list_active_services(tenant.id)
@@ -869,23 +879,23 @@ class DialogService:
             active = self.catalog.list_active_masters(tenant.id)
             for i, mid in enumerate(masters, start=1):
                 m = next((x for x in active if x.id == mid), None)
-                rows.append([(m.display_name[:60] if m else "Мастер", str(i))])
+                rows.append([(m.display_name[:60] if m else "Специалист", str(i))])
             if len(masters) > 1:
-                rows.append([("Любой мастер", str(len(masters)+1))])
+                rows.append([("Любой специалист", str(len(masters)+1))])
             rows.append([("Назад", "back:service"), ("Меню", "/menu")])
-            return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите мастера кнопкой:", "attachments": [self._kb(rows)]}]
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Выберите специалиста кнопкой:", "attachments": [self._kb(rows)]}]
         idx = int(text) - 1
         if len(masters) > 1 and idx == len(masters):
             ctx["master_id"] = None
-            ctx["master_name"] = "Любой мастер"
+            ctx["master_name"] = "Любой специалист"
         elif 0 <= idx < len(masters):
             active = self.catalog.list_active_masters(tenant.id)
             master = next((m for m in active if m.id == masters[idx]), None)
             ctx["master_id"] = str(masters[idx])
-            ctx["master_name"] = master.display_name if master else "Мастер"
+            ctx["master_name"] = master.display_name if master else "Специалист"
         else:
             self.db.commit()
-            return [{"chat_id": chat_id, "user_id": uid, "text": "Неверный номер мастера."}]
+            return [{"chat_id": chat_id, "user_id": uid, "text": "Неверный номер специалиста."}]
         session.current_step = sm.ENTER_DATE
         session.context = ctx
         self.db.add(session)
@@ -893,7 +903,7 @@ class DialogService:
         if tenant.booking_mode == "online_booking" and not ctx.get("master_id"):
             return [{
                 "chat_id": chat_id, "user_id": uid,
-                "text": "Для online_booking выберите конкретного мастера.",
+                "text": "Для online_booking выберите конкретного специалиста.",
             }]
         date_rows = self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx)
         if date_rows and date_rows[-1] == [("Другая дата", "date:manual")]:
@@ -913,7 +923,7 @@ class DialogService:
             self.db.commit()
             return [{
                 "chat_id": chat_id, "user_id": uid,
-                "text": "Для online_booking выберите конкретного мастера.",
+                "text": "Для online_booking выберите конкретного специалиста.",
             }]
         service = self.catalog.get_service(tenant.id, uuid.UUID(ctx["service_id"]))
         if service is None:
@@ -1008,7 +1018,7 @@ class DialogService:
         text = (
             "Проверьте заявку:\n"
             f"Услуга: {ctx.get('service_name')}\n"
-            f"Мастер: {ctx.get('master_name')}\n"
+            f"Специалист: {ctx.get('master_name')}\n"
             f"Дата: {ctx.get('preferred_date')}\n"
             f"Время: {ctx.get('preferred_time_range')}\n"
             f"Имя: {ctx.get('customer_name')}\n"
@@ -1137,7 +1147,7 @@ class DialogService:
                 self.db.commit()
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
-                    "text": "Это время уже занято у выбранного мастера (учитывается длительность услуги). Выберите другую дату/время.",
+                    "text": "Это время уже занято у выбранного специалиста (учитывается длительность услуги). Выберите другую дату/время.",
                     "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             if not self._master_window_available(tenant, master_uuid, window_start, window_end):
@@ -1147,7 +1157,7 @@ class DialogService:
                 self.db.commit()
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
-                    "text": "Выбранное время недоступно: мастер не работает или у него закрыто это время. Выберите другую дату/время.",
+                    "text": "Выбранное время недоступно: специалист не работает или у него закрыто это время. Выберите другую дату/время.",
                     "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7, tenant=tenant, ctx=ctx))],
                 }]
             if booking_mode == "request_only":
@@ -1202,7 +1212,7 @@ class DialogService:
             client_text = (
                 f"Клиент записан.\n"
                 f"Услуга: {ctx.get('service_name')}\n"
-                f"Мастер: {ctx.get('master_name')}\n"
+                f"Специалист: {ctx.get('master_name')}\n"
                 f"Дата/время: {when}\n"
                 f"Клиент: {ctx.get('customer_name')} {mask_phone(ctx.get('customer_phone'))}"
             )
@@ -1211,10 +1221,10 @@ class DialogService:
         elif booking.status == "pending_confirmation":
             client_text = (
                 f"Запись зарезервирована на {when}. "
-                "Ожидает подтверждения салона."
+                "Ожидает подтверждения исполнителя услуги."
             )
         else:
-            client_text = "Заявка создана. Статус: ожидает подтверждения салона."
+            client_text = "Заявка создана. Статус: ожидает подтверждения исполнителя услуги."
         client_msg = {"chat_id": chat_id, "user_id": max_user_id, "text": client_text}
         member = self.members.get_by_tenant_user(tenant.id, max_user_id)
         is_owner = bool(member and member.role == "owner")
@@ -1228,7 +1238,7 @@ class DialogService:
             text = (
                 f"Новая заявка\n"
                 f"Услуга: {ctx.get('service_name')}\n"
-                f"Мастер: {ctx.get('master_name')}\n"
+                f"Специалист: {ctx.get('master_name')}\n"
                 f"Дата: {ctx.get('preferred_date')}\n"
                 f"Время: {ctx.get('preferred_time_range')}\n"
                 f"Клиент: {ctx.get('customer_name')} {mask_phone(ctx.get('customer_phone'))}\n"
@@ -1269,17 +1279,17 @@ class DialogService:
         if text == "owner:copy_link":
             tenant = self._owner_tenant(max_user_id)
             if tenant is None:
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец салона."}]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
             link = self._tenant_client_link(tenant)
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
-                "text": f"Ссылка для клиентов салона «{tenant.display_name}»:\n{link}\n\nНажмите и удерживайте ссылку, чтобы скопировать.",
+                "text": f"Ссылка для клиентов «{tenant.display_name}»:\n{link}\n\nНажмите и удерживайте ссылку, чтобы скопировать.",
                 "attachments": [self._kb([[("Меню", "/menu")]])],
             }]
         if text == "owner:catalog":
             tenant = self._owner_tenant(max_user_id)
             if tenant is None:
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец салона."}]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
             return self._owner_catalog_menu(chat_id, max_user_id, tenant)
         if text.startswith("owner:bookings:"):
             day = text.split(":", 2)[2]
@@ -1323,7 +1333,7 @@ class DialogService:
     def _owner_bookings_dates(self, chat_id: int, max_user_id: int):
         tenant = self._owner_tenant(max_user_id)
         if tenant is None:
-            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец салона."}]
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
         from datetime import datetime as dt, timedelta
         from zoneinfo import ZoneInfo
         tz = ZoneInfo(getattr(tenant, "timezone", "Europe/Moscow") or "Europe/Moscow")
@@ -1358,7 +1368,7 @@ class DialogService:
     def _owner_bookings_for_day(self, chat_id: int, max_user_id: int, day_raw: str):
         tenant = self._owner_tenant(max_user_id)
         if tenant is None:
-            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец салона."}]
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
         if day_raw == "manual":
             return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Введите дату в формате YYYY-MM-DD (например 2026-12-01)."}]
         try:
@@ -1388,7 +1398,7 @@ class DialogService:
             time_str = b.preferred_time_range or (b.slot_start.astimezone(tz).strftime('%H:%M') if b.slot_start else '-')
             text = (
                 f"{time_str} — {svc.name if svc else 'Услуга'}\n"
-                f"Мастер: {master_name or '-'}\n"
+                f"Специалист: {master_name or '-'}\n"
                 f"Клиент: {b.customer_name_snapshot or '-'} {mask_phone('') if not b.customer_phone_encrypted else ''}\n"
                 f"Статус: {self._status_label(b.status)}"
             ).strip()
@@ -1435,7 +1445,7 @@ class DialogService:
         parts = [f"Статус: {self._status_label(booking.status)}"]
         if svc:
             parts.append(f"Услуга: {svc.name}")
-        parts.append(f"Мастер: {master.display_name if master else '-'}")
+        parts.append(f"Специалист: {master.display_name if master else '-'}")
         parts.append(f"Время: {when or '-'}")
         if include_client:
             phone = ""
@@ -1519,7 +1529,7 @@ class DialogService:
         owner_msgs: list[dict[str, Any]] = []
         summary = self._booking_summary(booking, tenant, include_client=True)
         for owner in self.members.list_active_owners(booking.tenant_id):
-            payload = {"user_id": owner.max_user_id, "text": f"Клиент отменил заявку\n\n{summary}", "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]}
+            payload = {"user_id": owner.max_user_id, "text": f"Клиент отменил заявку\n\n{summary}", "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]}
             self.outbox.enqueue(tenant_id=booking.tenant_id, chat_id=owner.max_user_id, payload=payload, dedupe_key=f"booking:{booking.id}:cancelled_by_client:{owner.max_user_id}")
             owner_msgs.append({"chat_id": owner.max_user_id, "user_id": owner.max_user_id, **payload, "queued": True})
         self.db.commit()
@@ -1546,7 +1556,7 @@ class DialogService:
         if cmd == "owner:cancel":
             if booking.status not in {"awaiting_salon", "pending_confirmation", "confirmed"}:
                 self.db.commit()
-                return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявку нельзя отменить: {self._status_label(booking.status)}", "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]}]
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": f"Заявку нельзя отменить: {self._status_label(booking.status)}", "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]}]
             back_day = booking.preferred_date or (booking.slot_start.astimezone(__import__("zoneinfo").ZoneInfo(getattr(tenant,"timezone","Europe/Moscow") or "Europe/Moscow")).strftime("%Y-%m-%d") if booking.slot_start and tenant else "")
             back_payload = f"owner:bookings:{back_day}" if back_day else "owner:bookings"
             self.db.commit()
@@ -1580,11 +1590,11 @@ class DialogService:
 
         summary = self._booking_summary(booking, tenant, include_client=False)
         if new_status == "confirmed":
-            client_text = f"Ваша заявка подтверждена салоном.\n\n{summary}"
+            client_text = f"Ваша заявка подтверждена исполнителем услуги.\n\n{summary}"
         elif new_status == "cancelled":
-            client_text = f"Ваша заявка отменена салоном.\n\n{summary}\n\nЕсли нужно, выберите другое время."
+            client_text = f"Ваша заявка отменена исполнителем услуги.\n\n{summary}\n\nЕсли нужно, выберите другое время."
         else:
-            client_text = f"Заявка отклонена салоном.\n\n{summary}\n\nВыберите другое время: /start."
+            client_text = f"Заявка отклонена исполнителем услуги.\n\n{summary}\n\nВыберите другое время: /start."
         self.outbox.enqueue(
             tenant_id=booking.tenant_id,
             chat_id=booking.chat_id,
@@ -1596,7 +1606,7 @@ class DialogService:
         # Send menu buttons to client after status update
         client_member = self.members.get_by_tenant_user(booking.tenant_id, booking.max_user_id)
         client_is_owner = bool(client_member and client_member.role == "owner")
-        client_menu = self._menu_message(booking.chat_id, tenant.display_name if tenant else "Салон", booking.max_user_id, is_owner=client_is_owner)
+        client_menu = self._menu_message(booking.chat_id, tenant.display_name if tenant else "Исполнитель услуги", booking.max_user_id, is_owner=client_is_owner)
         self.outbox.enqueue(
             tenant_id=booking.tenant_id,
             chat_id=booking.chat_id,
@@ -1606,7 +1616,7 @@ class DialogService:
         client_menu["queued"] = True
         self.db.commit()
         return [
-            {"chat_id": chat_id, "user_id": max_user_id, "text": owner_text, "attachments": [self._kb([[("Заявки салона","owner:bookings"),("Меню","/menu")]])]},
+            {"chat_id": chat_id, "user_id": max_user_id, "text": owner_text, "attachments": [self._kb([[("Все заявки","owner:bookings"),("Меню","/menu")]])]},
             {"chat_id": booking.chat_id, "user_id": booking.max_user_id, "text": client_text, "attachments": [self._kb([[("Меню","/menu")]])], "queued": True},
             client_menu,
         ]
@@ -1688,8 +1698,8 @@ class DialogService:
     def _owner_catalog_menu(self, chat_id: int, max_user_id: int, tenant):
         self.sessions.upsert(chat_id=chat_id, max_user_id=max_user_id, current_tenant_id=tenant.id, current_step=sm.OWNER_CATALOG_MENU, context={"tenant_slug": tenant.slug, "role":"owner"})
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги и мастера: выберите раздел.","attachments":[self._kb([
-            [("Услуги","oc:services"),("Мастера","oc:masters")],
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги и специалисты: выберите раздел.","attachments":[self._kb([
+            [("Услуги","oc:services"),("Специалисты","oc:masters")],
             [("Расписание/закрытие","oc:schedule")],
             [("Меню","/menu")],
         ])]}]
@@ -1703,29 +1713,29 @@ class DialogService:
         rows.append([("Назад","owner:catalog")])
         self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SERVICE_LIST,context={"tenant_slug":tenant.slug,"role":"owner"})
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги салона:","attachments":[self._kb(rows)]}]
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Услуги:","attachments":[self._kb(rows)]}]
 
     def _owner_masters_list(self, chat_id, max_user_id, tenant):
         masters = self.catalog.list_all_masters(tenant.id)
-        rows=[[("➕ Добавить мастера","oc:mst:add")]]
+        rows=[[("➕ Добавить специалиста","oc:mst:add")]]
         for m in masters[:20]:
             mark="✅" if m.is_active else "⛔"
             rows.append([(f"{mark} {m.display_name}","oc:mst:edit:"+str(m.id))])
         rows.append([("Назад","owner:catalog")])
         self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_MASTER_LIST,context={"tenant_slug":tenant.slug,"role":"owner"})
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Мастера салона:","attachments":[self._kb(rows)]}]
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Специалисты:","attachments":[self._kb(rows)]}]
 
     def _owner_schedule_master_list(self, chat_id, max_user_id, tenant):
         masters = self.catalog.list_active_masters(tenant.id)
         if not masters:
             self.db.commit()
-            return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Сначала добавьте мастера.","attachments":[self._kb([[("К мастерам","oc:masters")],[("Назад","owner:catalog")]])]}]
+            return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Сначала добавьте специалиста.","attachments":[self._kb([[("К специалистам","oc:masters")],[("Назад","owner:catalog")]])]}]
         rows=[[(m.display_name,"oc:sch:m:"+str(m.id))] for m in masters[:30]]
         rows.append([("Назад","owner:catalog")])
         self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SCHEDULE_MASTER,context={"tenant_slug":tenant.slug,"role":"owner"})
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Выберите мастера для расписания/закрытий:","attachments":[self._kb(rows)]}]
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"Выберите специалиста для расписания/закрытий:","attachments":[self._kb(rows)]}]
 
     def _owner_schedule_menu(self, chat_id, max_user_id, tenant, master_id):
         m=self.catalog.get_master(tenant.id, uuid.UUID(master_id))
@@ -1733,11 +1743,11 @@ class DialogService:
         ctx={"tenant_slug":tenant.slug,"role":"owner","sch_master_id":str(m.id),"sch_master_name":m.display_name}
         self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SCHEDULE_MENU,context=ctx)
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":f"Мастер: {m.display_name}\nЧто настроить?","attachments":[self._kb([
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":f"Специалист: {m.display_name}\nЧто настроить?","attachments":[self._kb([
             [("Недельный график","oc:sch:weekly"),("Посмотреть график","oc:sch:view")],
             [("Закрыть день/время","oc:sch:close")],
             [("Список закрытий","oc:sch:list")],
-            [("К мастерам","oc:schedule"),("Меню","/menu")],
+            [("К специалистам","oc:schedule"),("Меню","/menu")],
         ])]}]
 
     def _owner_catalog_set_step(self, chat_id, max_user_id, tenant, step, ctx, text, kb_rows=None):
@@ -1791,7 +1801,7 @@ class DialogService:
         for h in hours:
             if h.is_working:
                 by_day[int(h.weekday)].append(f"{h.start_time.strftime('%H:%M')}-{h.end_time.strftime('%H:%M')}")
-        lines=[f"График: {ctx.get('sch_master_name','мастер')}"]
+        lines=[f"График: {ctx.get('sch_master_name','специалист')}"]
         any_work=False
         for i,n in enumerate(names):
             vals=by_day[i]
@@ -1805,7 +1815,7 @@ class DialogService:
             lines.append("График пока не настроен. Используется дефолт, если настроек нет вообще.")
         self.sessions.upsert(chat_id=chat_id,max_user_id=max_user_id,current_tenant_id=tenant.id,current_step=sm.OWNER_SCHEDULE_MENU,context=ctx)
         self.db.commit()
-        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"\n".join(lines),"attachments":[self._kb([[("Недельный график","oc:sch:weekly"),("Закрыть день/время","oc:sch:close")],[("Список закрытий","oc:sch:list")],[("К мастерам","oc:schedule"),("Меню","/menu")]])]}]
+        return [{"chat_id":chat_id,"user_id":max_user_id,"text":"\n".join(lines),"attachments":[self._kb([[("Недельный график","oc:sch:weekly"),("Закрыть день/время","oc:sch:close")],[("Список закрытий","oc:sch:list")],[("К специалистам","oc:schedule"),("Меню","/menu")]])]}]
 
     def _owner_exception_list(self, chat_id, max_user_id, tenant, ctx):
         from datetime import datetime
@@ -1813,7 +1823,7 @@ class DialogService:
         tz=ZoneInfo(getattr(tenant,"timezone","Europe/Moscow") or "Europe/Moscow")
         today=datetime.now(tz).date()
         exs=self.schedule.list_exceptions_for_master(tenant.id, uuid.UUID(ctx["sch_master_id"]), today, limit=15)
-        rows=[]; lines=[f"Закрытия: {ctx.get('sch_master_name','мастер')}"]
+        rows=[]; lines=[f"Закрытия: {ctx.get('sch_master_name','специалист')}"]
         if not exs: lines.append("Нет будущих закрытий.")
         for ex in exs:
             label=f"{ex.date.isoformat()} {ex.start_time.strftime('%H:%M')}-{ex.end_time.strftime('%H:%M')}" + (" весь день" if ex.type=='day_off' else "")
@@ -1846,7 +1856,7 @@ class DialogService:
                 c={"svc_id":sid}
                 return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_LIST,c,
                     f"Услуга: {svc.name}\nЦена: {int(svc.price or 0)}₽\nДлительность: {svc.duration_minutes} мин\nБуфер: {svc.buffer_minutes} мин\nСтатус: {'активна' if svc.is_active else 'скрыта'}",
-                    [[("Переименовать","oc:svc:ren"),("Цена","oc:svc:price")],[("Длительность","oc:svc:dur"),("Буфер","oc:svc:buf")],[("Мастера","oc:svc:masters"),("Вкл/Скрыть","oc:svc:toggle")],[("Назад","oc:services")]])
+                    [[("Переименовать","oc:svc:ren"),("Цена","oc:svc:price")],[("Длительность","oc:svc:dur"),("Буфер","oc:svc:buf")],[("Специалисты","oc:svc:masters"),("Вкл/Скрыть","oc:svc:toggle")],[("Назад","oc:services")]])
             if text == "oc:svc:ren" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_NAME,{"svc_id":ctx["svc_id"],"edit":True},"Введите новое название услуги:", [[("Отмена","oc:services")]])
             if text == "oc:svc:price" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_PRICE,{"svc_id":ctx["svc_id"],"edit":True},"Введите цену в рублях (например 1500):", [[("Отмена","oc:services")]])
             if text == "oc:svc:dur" and ctx.get("svc_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_DURATION,{"svc_id":ctx["svc_id"],"edit":True},"Введите длительность в минутах:", [[("30","30"),("45","45"),("60","60")],[("90","90"),("120","120")],[("Отмена","oc:services")]])
@@ -1863,7 +1873,7 @@ class DialogService:
                 for m in all_m[:20]:
                     mark="☑" if str(m.id) in selected else "☐"; rows.append([(f"{mark} {m.display_name}","oc:ms:tg:"+str(m.id))])
                 rows.append([("Готово","oc:ms:done"),("Отмена","oc:services")])
-                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Выберите мастеров для услуги:", rows)
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Выберите специалистов для услуги:", rows)
             return self._owner_services_list(chat_id,max_user_id,tenant)
         if step == sm.OWNER_SERVICE_NAME:
             name=(text or "").strip()
@@ -1908,7 +1918,7 @@ class DialogService:
             rows=[]
             for m in all_m[:20]: rows.append([(f"☐ {m.display_name}","oc:ms:tg:"+str(m.id))])
             rows.append([("Готово","oc:ms:done"),("Пропустить","oc:services")])
-            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Услуга создана. Выберите мастеров:", rows)
+            return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_SERVICE_MASTERS,nctx,"Услуга создана. Выберите специалистов:", rows)
         if step == sm.OWNER_SERVICE_MASTERS:
             if text.startswith("oc:ms:tg:"):
                 mid=text.split(":")[-1]; sel=set(ctx.get("ms_sel") or [])
@@ -1919,21 +1929,21 @@ class DialogService:
                 for m in self.catalog.list_active_masters(tenant.id)[:20]:
                     mark="☑" if str(m.id) in sel else "☐"; rows.append([(f"{mark} {m.display_name}","oc:ms:tg:"+str(m.id))])
                 rows.append([("Готово","oc:ms:done"),("Отмена","oc:services")])
-                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите мастеров для услуги:", rows)
+                return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Выберите специалистов для услуги:", rows)
             if text == "oc:ms:done":
                 mids=[uuid.UUID(x) for x in (ctx.get("ms_sel") or [])]
                 self.catalog.set_service_masters(tenant.id, uuid.UUID(ctx["svc_id"]), mids)
                 self.db.commit(); return self._owner_services_list(chat_id,max_user_id,tenant)
             return self._owner_services_list(chat_id,max_user_id,tenant)
         if step == sm.OWNER_MASTER_LIST:
-            if text == "oc:mst:add": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{},"Введите имя мастера:", [[("Отмена","oc:masters")]])
+            if text == "oc:mst:add": return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{},"Введите имя специалиста:", [[("Отмена","oc:masters")]])
             if text.startswith("oc:mst:edit:"):
                 mid=text.split(":")[-1]; m=self.catalog.get_master(tenant.id, uuid.UUID(mid))
                 if not m: return self._owner_masters_list(chat_id,max_user_id,tenant)
                 return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_LIST,{"mst_id":mid},
-                    f"Мастер: {m.display_name}\nСтатус: {'активен' if m.is_active else 'скрыт'}",
+                    f"Специалист: {m.display_name}\nСтатус: {'активен' if m.is_active else 'скрыт'}",
                     [[("Переименовать","oc:mst:ren"),("Вкл/Скрыть","oc:mst:toggle")],[("Назад","oc:masters")]])
-            if text == "oc:mst:ren" and ctx.get("mst_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{"mst_id":ctx["mst_id"],"edit":True},"Введите новое имя мастера:", [[("Отмена","oc:masters")]])
+            if text == "oc:mst:ren" and ctx.get("mst_id"): return self._owner_catalog_set_step(chat_id,max_user_id,tenant,sm.OWNER_MASTER_NAME,{"mst_id":ctx["mst_id"],"edit":True},"Введите новое имя специалиста:", [[("Отмена","oc:masters")]])
             if text == "oc:mst:toggle" and ctx.get("mst_id"):
                 m=self.catalog.get_master(tenant.id, uuid.UUID(ctx["mst_id"]))
                 if m: self.catalog.update_master(m, is_active=not m.is_active); self.db.commit()
@@ -1941,7 +1951,7 @@ class DialogService:
             return self._owner_masters_list(chat_id,max_user_id,tenant)
         if step == sm.OWNER_MASTER_NAME:
             name=(text or "").strip()
-            if len(name)<2: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите имя мастера (мин. 2 символа):", [[("Отмена","oc:masters")]])
+            if len(name)<2: return self._owner_catalog_set_step(chat_id,max_user_id,tenant,step,ctx,"Введите имя специалиста (мин. 2 символа):", [[("Отмена","oc:masters")]])
             if ctx.get("edit") and ctx.get("mst_id"):
                 m=self.catalog.get_master(tenant.id, uuid.UUID(ctx["mst_id"]))
                 if m: self.catalog.update_master(m, display_name=name[:255]); self.db.commit()

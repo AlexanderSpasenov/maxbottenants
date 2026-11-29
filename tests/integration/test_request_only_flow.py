@@ -156,7 +156,7 @@ def test_request_only_conflict_blocks_overlapping_unconfirmed_booking(db_session
     base = [
         ("/start salon-a", "салон A"),
         ("1", "Выберите услугу"),
-        ("1", "Выберите мастера"),
+        ("1", "Выберите специалиста"),
         ("1", "Выберите дату"),
         ("2026-12-02", "Выберите время"),
         ("11:00", "Как вас зовут?"),
@@ -176,7 +176,7 @@ def test_request_only_conflict_blocks_overlapping_unconfirmed_booking(db_session
     base2 = [
         ("/start salon-a", "салон A"),
         ("1", "Выберите услугу"),
-        ("1", "Выберите мастера"),
+        ("1", "Выберите специалиста"),
         ("1", "Выберите дату"),
         ("2026-12-02", "Выберите время"),
         ("11:30", "Как вас зовут?"),
@@ -257,3 +257,63 @@ def test_owner_cannot_manage_other_tenant_booking(db_session):
 
     db_session.refresh(booking)
     assert booking.status == "awaiting_salon"
+
+
+def test_service_master_link_is_respected_and_no_fallback_to_unlinked(db_session):
+    from datetime import time
+    from app.models.schedule import MasterWorkingHours
+
+    t1, _ = _seed(db_session)
+    # linked master m1 has no working hours; unlinked master m_extra is bookable
+    m_extra = Master(tenant_id=t1.id, external_key="m_extra", display_name="Extra", is_active=True)
+    db_session.add(m_extra)
+    db_session.flush()
+    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m_extra.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    db_session.commit()
+
+    client = _client_with_db(db_session)
+    for text, mid in [
+        ("/start tenant-a-client-token", "lm1"),
+        ("1", "lm2"),
+        ("1", "lm3"),  # choose service
+    ]:
+        r = client.post("/webhook/max", json=_msg(100, 200, text, mid))
+        assert r.status_code == 200
+    process_pending_events(batch_size=50, db=db_session)
+
+    from app.models.outbox import OutboxMessage
+    msgs = db_session.query(OutboxMessage).filter_by(tenant_id=t1.id, chat_id=100).order_by(OutboxMessage.id.desc()).all()
+    payload_texts = [m.payload.get("text","") for m in msgs]
+    assert any("нет настроенного рабочего расписания" in t for t in payload_texts)
+    assert all("Extra" not in str(m.payload) for m in msgs[:5])
+
+
+def test_service_master_link_shows_only_linked_bookable_masters(db_session):
+    from datetime import time
+    from app.models.schedule import MasterWorkingHours
+
+    t1, _ = _seed(db_session)
+    # make linked master bookable
+    m1 = db_session.query(Master).filter_by(tenant_id=t1.id, external_key="m1").one()
+    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m1.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    # unlinked bookable master should not appear
+    m_extra = Master(tenant_id=t1.id, external_key="m_extra2", display_name="Extra2", is_active=True)
+    db_session.add(m_extra)
+    db_session.flush()
+    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m_extra.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    db_session.commit()
+
+    client = _client_with_db(db_session)
+    for text, mid in [
+        ("/start tenant-a-client-token", "lb1"),
+        ("1", "lb2"),
+        ("1", "lb3"),
+    ]:
+        r = client.post("/webhook/max", json=_msg(100, 200, text, mid))
+        assert r.status_code == 200
+    process_pending_events(batch_size=50, db=db_session)
+
+    msgs = db_session.query(OutboxMessage).filter_by(tenant_id=t1.id, chat_id=100).order_by(OutboxMessage.id.desc()).all()
+    recent_payloads = [str(m.payload) for m in msgs[:5]]
+    assert any("Anna" in p for p in recent_payloads)
+    assert all("Extra2" not in p for p in recent_payloads)
