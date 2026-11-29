@@ -51,6 +51,7 @@ def get_available_slots(
     schedule_repo = ScheduleRepository(db)
     booking_repo = BookingRepository(db)
     duration = timedelta(minutes=service_duration_minutes)
+    busy_duration = timedelta(minutes=service_duration_minutes + max(buffer_minutes, 0))
     slot_step = timedelta(minutes=30)
 
     slots: list[Slot] = []
@@ -83,21 +84,22 @@ def get_available_slots(
         for start_t, end_t in windows:
             cursor = datetime.combine(day, start_t, tzinfo=tz)
             window_end = datetime.combine(day, end_t, tzinfo=tz)
-            while cursor + duration <= window_end:
+            while cursor + busy_duration <= window_end:
                 slot_start = cursor
-                slot_end = cursor + duration
+                slot_service_end = cursor + duration
+                slot_busy_end = cursor + busy_duration
                 cursor += slot_step
 
                 # Do not offer past slots; keep small lead time.
                 if slot_start <= local_now:
                     continue
 
-                # blocked exceptions
+                # blocked exceptions (consider buffer/busy window)
                 blocked_hit = False
                 for b_start_t, b_end_t in blocked:
                     b_start = datetime.combine(day, b_start_t, tzinfo=tz)
                     b_end = datetime.combine(day, b_end_t, tzinfo=tz)
-                    if _overlaps(slot_start, slot_end, b_start, b_end):
+                    if _overlaps(slot_start, slot_busy_end, b_start, b_end):
                         blocked_hit = True
                         break
                 if blocked_hit:
@@ -106,7 +108,7 @@ def get_available_slots(
                 conflict = False
                 for b in existing:
                     if b.slot_start and b.slot_end and _overlaps(
-                        slot_start, slot_end, b.slot_start.astimezone(tz), b.slot_end.astimezone(tz)
+                        slot_start, slot_busy_end, b.slot_start.astimezone(tz), b.slot_end.astimezone(tz)
                     ):
                         conflict = True
                         break
@@ -114,7 +116,7 @@ def get_available_slots(
                     continue
 
                 slots.append(
-                    Slot(start=slot_start.astimezone(UTC), end=slot_end.astimezone(UTC))
+                    Slot(start=slot_start.astimezone(UTC), end=slot_service_end.astimezone(UTC))
                 )
                 if len(slots) >= limit:
                     return slots
