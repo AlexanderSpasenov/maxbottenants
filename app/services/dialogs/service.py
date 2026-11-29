@@ -301,6 +301,34 @@ class DialogService:
             "Начните с раздела «Услуги и специалисты»."
         )
 
+    def _owner_readiness_message(self, chat_id: int, max_user_id: int, tenant) -> dict[str, Any]:
+        services = self.catalog.list_services(tenant.id)
+        masters = self.catalog.list_masters(tenant.id)
+        active_services = [s for s in services if s.is_active]
+        active_masters = [m for m in masters if m.is_active]
+        masters_with_schedule = [m for m in active_masters if self.schedule.has_any_working_hours(tenant.id, m.id)]
+        linked_services = []
+        for svc in active_services:
+            links = self.catalog.list_service_masters(tenant.id, svc.id)
+            if any(l.master_id in {m.id for m in masters_with_schedule} for l in links):
+                linked_services.append(svc)
+        checks = [
+            ("Активные услуги", bool(active_services)),
+            ("Активные специалисты", bool(active_masters)),
+            ("График работы у специалистов", bool(masters_with_schedule)),
+            ("Услуги привязаны к специалистам с графиком", bool(linked_services)),
+        ]
+        lines = [f"Проверка готовности: {tenant.display_name}", ""]
+        for name, ok in checks:
+            lines.append(f"{'✅' if ok else '⚠️'} {name}")
+        if not all(ok for _, ok in checks):
+            lines.append("")
+            lines.append("Клиенты смогут записаться после настройки отмеченных пунктов.")
+        else:
+            lines.append("")
+            lines.append("Базовая настройка готова: клиенты могут записываться.")
+        return {"chat_id": chat_id, "user_id": max_user_id, "text": "\n".join(lines), "attachments": [self._kb([[("Услуги и специалисты","owner:catalog")],[("Меню","/menu")]])]}
+
     def _owner_onboarding_message(self, chat_id: int, max_user_id: int, tenant, member) -> dict[str, Any]:
         self.members.mark_onboarding_shown(member)
         self.sessions.upsert(
@@ -507,6 +535,7 @@ class DialogService:
         if is_owner:
             rows = [[("Записать клиента", "1"), ("Все заявки", "owner:bookings")], [("Заявки администратора", "2")]]
             rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и специалисты", "owner:catalog")])
+            rows.append([("Инструкция", "owner:instruction"), ("Проверка готовности", "owner:readiness")])
         else:
             rows = [[("Записаться", "1"), ("Мои заявки", "2")]]
         msg: dict[str, Any] = {
@@ -1311,6 +1340,16 @@ class DialogService:
                 "text": f"Ссылка для клиентов «{tenant.display_name}»:\n{link}\n\nНажмите и удерживайте ссылку, чтобы скопировать.",
                 "attachments": [self._kb([[("Меню", "/menu")]])],
             }]
+        if text == "owner:instruction":
+            tenant = self._owner_tenant(max_user_id)
+            if tenant is None:
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
+            return [{"chat_id": chat_id, "user_id": max_user_id, "text": self._owner_onboarding_text(tenant.display_name), "attachments": [self._kb([[("Услуги и специалисты","owner:catalog")],[("Меню","/menu")]])]}]
+        if text == "owner:readiness":
+            tenant = self._owner_tenant(max_user_id)
+            if tenant is None:
+                return [{"chat_id": chat_id, "user_id": max_user_id, "text": "Вы не привязаны как владелец исполнителя услуги."}]
+            return [self._owner_readiness_message(chat_id, max_user_id, tenant)]
         if text == "owner:catalog":
             tenant = self._owner_tenant(max_user_id)
             if tenant is None:
