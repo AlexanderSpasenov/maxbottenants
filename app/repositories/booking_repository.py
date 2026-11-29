@@ -144,7 +144,7 @@ class BookingRepository:
         stmt = (
             select(Booking)
             .where(
-                Booking.status == "pending_confirmation",
+                Booking.status.in_(["pending_confirmation", "awaiting_salon"]),
                 Booking.expires_at.is_not(None),
                 Booking.expires_at <= now,
             )

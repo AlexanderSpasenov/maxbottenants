@@ -1142,6 +1142,9 @@ class DialogService:
                     status = "pending_confirmation"
                     hold = int(getattr(tenant, "online_booking_hold_minutes", 15) or 15)
                     expires_at = datetime.now(UTC) + timedelta(minutes=max(hold, 1))
+        elif booking_mode == "request_only" and not admin_created:
+            from datetime import timedelta
+            expires_at = datetime.now(UTC) + timedelta(hours=24)
 
         window_start, window_end = self._booking_window(tenant, ctx)
         if ctx.get("master_id") and window_start and window_end:
