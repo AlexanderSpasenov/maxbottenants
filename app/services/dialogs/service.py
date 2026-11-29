@@ -908,6 +908,39 @@ class DialogService:
             msg["user_id"] = user_id
         return msg
 
+    def _master_window_available(self, tenant, master_id: uuid.UUID, window_start, window_end) -> bool:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime as dt
+        tz = ZoneInfo(getattr(tenant, "timezone", "Europe/Moscow") or "Europe/Moscow")
+        start = window_start.astimezone(tz)
+        end = window_end.astimezone(tz)
+        if start.date() != end.date():
+            return False
+        day = start.date()
+        weekday = day.weekday()
+        wh_rows = self.schedule.list_working_hours(tenant.id, master_id, weekday)
+        windows: list[tuple] = []
+        if wh_rows:
+            windows = [(r.start_time, r.end_time) for r in wh_rows]
+        else:
+            if self.schedule.has_any_working_hours(tenant.id, master_id):
+                return False
+            windows = [(dt.strptime("10:00","%H:%M").time(), dt.strptime("18:00","%H:%M").time())]
+        inside = any(start.timetz().replace(tzinfo=None) >= ws and end.timetz().replace(tzinfo=None) <= we for ws, we in windows) if False else False
+        inside = any(start.time() >= ws and end.time() <= we for ws, we in windows)
+        if not inside:
+            return False
+        exceptions = self.schedule.list_exceptions(tenant.id, master_id, day)
+        for e in exceptions:
+            if e.type == "day_off":
+                return False
+            if e.type in {"blocked", "break", "exception"}:
+                b_start = dt.combine(day, e.start_time, tzinfo=tz)
+                b_end = dt.combine(day, e.end_time, tzinfo=tz)
+                if start < b_end and b_start < end:
+                    return False
+        return True
+
     def _booking_window(self, tenant, ctx: dict):
         from datetime import datetime as dt, timedelta
         from zoneinfo import ZoneInfo
@@ -990,6 +1023,16 @@ class DialogService:
                 return [{
                     "chat_id": chat_id, "user_id": max_user_id,
                     "text": "Это время уже занято у выбранного мастера (учитывается длительность услуги). Выберите другую дату/время.",
+                    "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
+                }]
+            if not self._master_window_available(tenant, master_uuid, window_start, window_end):
+                session.current_step = sm.ENTER_DATE
+                session.context = ctx
+                self.db.add(session)
+                self.db.commit()
+                return [{
+                    "chat_id": chat_id, "user_id": max_user_id,
+                    "text": "Выбранное время недоступно: мастер не работает или у него закрыто это время. Выберите другую дату/время.",
                     "attachments": [self._kb(self._date_rows(getattr(tenant, "timezone", "Europe/Moscow"), 7))],
                 }]
             if booking_mode == "request_only":
