@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.catalog import Master, Service, ServiceMaster
@@ -63,16 +63,32 @@ class CatalogRepository:
 
     def list_bookable_masters(self, tenant_id: uuid.UUID) -> list[Master]:
         from app.models.schedule import MasterWorkingHours
+
+        master_hours = (
+            select(MasterWorkingHours.id)
+            .where(
+                MasterWorkingHours.tenant_id == tenant_id,
+                MasterWorkingHours.master_id == Master.id,
+                MasterWorkingHours.is_working.is_(True),
+            )
+            .exists()
+        )
+        tenant_hours = (
+            select(MasterWorkingHours.id)
+            .where(
+                MasterWorkingHours.tenant_id == tenant_id,
+                MasterWorkingHours.master_id.is_(None),
+                MasterWorkingHours.is_working.is_(True),
+            )
+            .exists()
+        )
         stmt = (
             select(Master)
-            .join(MasterWorkingHours, MasterWorkingHours.master_id == Master.id)
             .where(
                 Master.tenant_id == tenant_id,
                 Master.is_active.is_(True),
-                MasterWorkingHours.tenant_id == tenant_id,
-                MasterWorkingHours.is_working.is_(True),
+                or_(master_hours, tenant_hours),
             )
-            .distinct()
             .order_by(Master.display_name)
         )
         return list(self.db.scalars(stmt).all())
@@ -114,10 +130,26 @@ class CatalogRepository:
         )
         if bookable_only:
             from app.models.schedule import MasterWorkingHours
-            stmt = stmt.join(MasterWorkingHours, MasterWorkingHours.master_id == Master.id).where(
-                MasterWorkingHours.tenant_id == tenant_id,
-                MasterWorkingHours.is_working.is_(True),
-            ).distinct()
+
+            master_hours = (
+                select(MasterWorkingHours.id)
+                .where(
+                    MasterWorkingHours.tenant_id == tenant_id,
+                    MasterWorkingHours.master_id == Master.id,
+                    MasterWorkingHours.is_working.is_(True),
+                )
+                .exists()
+            )
+            tenant_hours = (
+                select(MasterWorkingHours.id)
+                .where(
+                    MasterWorkingHours.tenant_id == tenant_id,
+                    MasterWorkingHours.master_id.is_(None),
+                    MasterWorkingHours.is_working.is_(True),
+                )
+                .exists()
+            )
+            stmt = stmt.where(or_(master_hours, tenant_hours))
         stmt = stmt.order_by(Master.display_name)
         return list(self.db.scalars(stmt).all())
 

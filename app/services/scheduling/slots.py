@@ -38,16 +38,22 @@ def get_available_slots(
     days_ahead: int = 7,
     limit: int = 10,
     now: datetime | None = None,
+    start_date=None,
 ) -> list[Slot]:
     """Minimal slot engine for online_booking.
 
     - Uses MasterWorkingHours/ScheduleExceptions when present.
     - If no working hours configured, falls back to 10:00-18:00 local.
     - Blocks overlaps with existing non-cancelled bookings for the master.
+    - `start_date` pins generation to a specific local date so a caller can
+      request a future date without being limited by the first N days.
     """
     now = now or datetime.now(UTC)
     tz = ZoneInfo(tenant_tz or "UTC")
     local_now = now.astimezone(tz)
+    first_day = start_date or local_now.date()
+    if first_day < local_now.date():
+        first_day = local_now.date()
     schedule_repo = ScheduleRepository(db)
     booking_repo = BookingRepository(db)
     duration = timedelta(minutes=service_duration_minutes)
@@ -56,7 +62,7 @@ def get_available_slots(
 
     slots: list[Slot] = []
     for day_offset in range(days_ahead):
-        day = (local_now.date() + timedelta(days=day_offset))
+        day = first_day + timedelta(days=day_offset)
         weekday = day.weekday()  # 0=Mon
         wh_rows = schedule_repo.list_working_hours(tenant_id, master_id, weekday)
         windows: list[tuple[time, time]] = []
@@ -64,7 +70,7 @@ def get_available_slots(
             windows = [(r.start_time, r.end_time) for r in wh_rows]
         else:
             # If schedule is configured at all, missing day means closed.
-            if schedule_repo.has_any_working_hours(tenant_id, master_id):
+            if schedule_repo.has_schedule_configured(tenant_id, master_id):
                 continue
             windows = [(time(10, 0), time(18, 0))]
 

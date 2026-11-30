@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.crypto import encrypt_value, mask_phone
@@ -42,7 +43,35 @@ class DialogService:
             return self._handle_message(payload)
         if event_type == "message_callback":
             return self._handle_callback(payload)
+        if event_type == "bot_started":
+            return self._handle_bot_started(payload)
         return []
+
+    def _handle_bot_started(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """Route MAX deep-link `bot_started` into the regular `/start` flow.
+
+        MAX delivers `https://max.ru/<bot>?start=<slug>` as
+        `{"update_type": "bot_started", "chat_id": ..., "user": {...},
+        "payload": "<slug>"}`. Without this branch the event is ignored and the
+        client never gets a menu.
+        """
+        from app.services.webhooks.normalizer import normalize_max_event
+
+        n = normalize_max_event(payload)
+        chat_id = int(n.get("chat_id") or 0)
+        max_user_id = int(n.get("user_id") or 0)
+        if not chat_id or not max_user_id:
+            return []
+        synthetic = {
+            "update_type": "message_created",
+            "message": {
+                "chat_id": chat_id,
+                "sender": {"user_id": max_user_id, "name": n.get("sender_name")},
+                "body": {"text": str(n.get("text") or "/start").strip()},
+            },
+        }
+        logger.info("bot_started routed as /start payload=%s", n.get("start_payload"))
+        return self._handle_message(synthetic)
 
     def _handle_message(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         from app.services.webhooks.normalizer import normalize_max_event
@@ -109,7 +138,7 @@ class DialogService:
                         context={"tenant_slug": tenant.slug},
                     )
                     self.db.commit()
-                    return [self._menu_message(chat_id, tenant.display_name, max_user_id)]
+                    return [self._menu_message(chat_id, tenant.display_name, max_user_id, welcome=True)]
                 if link.link_type in {"owner", "admin"}:
                     valid = self.links.get_valid_by_token(token)
                     if valid is None:
@@ -141,7 +170,7 @@ class DialogService:
                     context={"tenant_slug": tenant.slug},
                 )
                 self.db.commit()
-                return [self._menu_message(chat_id, tenant.display_name, max_user_id)]
+                return [self._menu_message(chat_id, tenant.display_name, max_user_id, welcome=True)]
 
         # /start without token: return to selected salon menu if known.
         current = self._resolve_tenant(session)
@@ -202,7 +231,7 @@ class DialogService:
                     context={"tenant_slug": tenant.slug, "role": member.role if member else "client"},
                 )
                 self.db.commit()
-                return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=bool(member and member.role == "owner"))]
+                return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=bool(member and member.role == "owner"), welcome=True)]
             session.current_step = sm.CHOOSE_TENANT
             session.context = {"role": "client"}
             self.db.add(session)
@@ -302,15 +331,16 @@ class DialogService:
         )
 
     def _owner_readiness_message(self, chat_id: int, max_user_id: int, tenant) -> dict[str, Any]:
-        services = self.catalog.list_services(tenant.id)
-        masters = self.catalog.list_masters(tenant.id)
+        services = self.catalog.list_all_services(tenant.id)
+        masters = self.catalog.list_all_masters(tenant.id)
         active_services = [s for s in services if s.is_active]
         active_masters = [m for m in masters if m.is_active]
         masters_with_schedule = [m for m in active_masters if self.schedule.has_any_working_hours(tenant.id, m.id)]
         linked_services = []
+        bookable_ids = {m.id for m in masters_with_schedule}
         for svc in active_services:
-            links = self.catalog.list_service_masters(tenant.id, svc.id)
-            if any(l.master_id in {m.id for m in masters_with_schedule} for l in links):
+            linked_masters = self.catalog.list_service_masters(tenant.id, svc.id)
+            if any(m.id in bookable_ids for m in linked_masters):
                 linked_services.append(svc)
         checks = [
             ("Активные услуги", bool(active_services)),
@@ -431,7 +461,7 @@ class DialogService:
                 master_uuid = uuid.UUID(ctx["master_id"])
                 wh = self.schedule.list_working_hours(tenant.id, master_uuid, d.weekday())
                 if not wh:
-                    if self.schedule.has_any_working_hours(tenant.id, master_uuid):
+                    if self.schedule.has_schedule_configured(tenant.id, master_uuid):
                         continue
                 exs = self.schedule.list_exceptions(tenant.id, master_uuid, d)
                 if any(e.type == "day_off" for e in exs):
@@ -448,39 +478,104 @@ class DialogService:
         return rows
 
     def _time_rows(self, tenant_tz: str, preferred_date: str | None = None, *, tenant=None, ctx: dict | None = None) -> list[list[tuple[str, str]]]:
+        """Build the request-only time grid from the specialist's real schedule.
+
+        The grid steps in 30-minute increments inside each actual working window
+        (including tenant-wide hours), respecting service duration + buffer,
+        day-off/blocked exceptions and existing bookings. The previous hardcoded
+        10:00-20:00 grid hid valid evening slots (e.g. Варвара 06:00-23:30).
+        """
+        from datetime import datetime as dt
+        from datetime import time as dt_time
+        from datetime import timedelta
         from zoneinfo import ZoneInfo
-        from datetime import datetime as dt, timedelta
+
+        ctx = ctx or {}
         tz = ZoneInfo(tenant_tz or "Europe/Moscow")
-        now = datetime.now(tz)
+        now = dt.now(tz)
+        today = now.date()
         selected = None
         if preferred_date:
             try:
                 selected = dt.strptime(preferred_date, "%Y-%m-%d").date()
             except Exception:
                 selected = None
-        today = now.date()
+
+        master_uuid = None
+        if tenant is not None and ctx.get("master_id"):
+            try:
+                master_uuid = uuid.UUID(str(ctx["master_id"]))
+            except Exception:
+                master_uuid = None
+
+        duration = max(int(ctx.get("duration_snapshot") or 0), 0)
+        buffer = max(int(ctx.get("buffer_minutes") or 0), 0)
+        busy_minutes = duration + buffer
+        if busy_minutes <= 0:
+            busy_minutes = 30
+        busy_delta = timedelta(minutes=busy_minutes)
+
+        windows: list[tuple] = []
+        blocked: list[tuple] = []
+        if selected is not None and tenant is not None:
+            wh_rows = self.schedule.list_working_hours(tenant.id, master_uuid, selected.weekday())
+            if wh_rows:
+                windows = [(r.start_time, r.end_time) for r in wh_rows]
+            elif master_uuid is None or not self.schedule.has_schedule_configured(tenant.id, master_uuid):
+                windows = [(dt_time(10, 0), dt_time(18, 0))]
+            exceptions = self.schedule.list_exceptions(tenant.id, master_uuid, selected)
+            if any(e.type == "day_off" for e in exceptions):
+                windows = []
+            blocked = [
+                (e.start_time, e.end_time)
+                for e in exceptions
+                if e.type in {"blocked", "break", "exception"}
+            ]
+        elif selected is not None:
+            windows = [(dt_time(10, 0), dt_time(18, 0))]
+
         rows: list[list[tuple[str, str]]] = []
         row: list[tuple[str, str]] = []
-        for hour in range(10, 21):
-            for minute in (0, 30):
-                if hour == 20 and minute == 30:
+        step = timedelta(minutes=30)
+        for start_t, end_t in windows:
+            cursor = dt.combine(selected, start_t, tzinfo=tz)
+            window_end = dt.combine(selected, end_t, tzinfo=tz)
+            while cursor + busy_delta <= window_end:
+                candidate_start = cursor
+                candidate_end = cursor + busy_delta
+                cursor += step
+
+                # Do not offer past slots for today.
+                if selected == today and candidate_start <= now:
                     continue
-                if selected == today:
-                    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                    if candidate <= now:
+
+                blocked_hit = False
+                for b_start_t, b_end_t in blocked:
+                    b_start = dt.combine(selected, b_start_t, tzinfo=tz)
+                    b_end = dt.combine(selected, b_end_t, tzinfo=tz)
+                    if candidate_start < b_end and b_start < candidate_end:
+                        blocked_hit = True
+                        break
+                if blocked_hit:
+                    continue
+
+                if tenant is not None and master_uuid is not None:
+                    if self.bookings.has_conflicting_booking(
+                        tenant_id=tenant.id,
+                        master_id=master_uuid,
+                        slot_start=candidate_start,
+                        slot_end=candidate_end,
+                    ):
                         continue
-                label = f"{hour:02d}:{minute:02d}"
-                if tenant is not None and ctx and ctx.get("master_id") and selected:
-                    probe = {**ctx, "preferred_date": selected.isoformat(), "preferred_time_range": label}
-                    ws, we = self._booking_window(tenant, probe)
-                    if ws and we:
-                        master_uuid = uuid.UUID(ctx["master_id"])
-                        if self.bookings.has_conflicting_booking(tenant_id=tenant.id, master_id=master_uuid, slot_start=ws, slot_end=we) or not self._master_window_available(tenant, master_uuid, ws, we):
-                            continue
+                    if not self._master_window_available(tenant, master_uuid, candidate_start, candidate_end):
+                        continue
+
+                label = candidate_start.strftime("%H:%M")
                 row.append((label, label))
                 if len(row) == 3:
                     rows.append(row)
                     row = []
+
         if row:
             rows.append(row)
         if not rows:
@@ -531,16 +626,24 @@ class DialogService:
             return f"https://max.ru/{username}?start={slug}"
         return f"/start {slug}"
 
-    def _menu_message(self, chat_id: int, tenant_name: str, user_id: int | None = None, is_owner: bool = False, tenant=None) -> dict[str, Any]:
+    def _menu_message(self, chat_id: int, tenant_name: str, user_id: int | None = None, is_owner: bool = False, tenant=None, welcome: bool = False) -> dict[str, Any]:
         if is_owner:
             rows = [[("Записать клиента", "1"), ("Все заявки", "owner:bookings")], [("Заявки администратора", "2")]]
             rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и специалисты", "owner:catalog")])
             rows.append([("Инструкция", "owner:instruction"), ("Проверка готовности", "owner:readiness")])
         else:
             rows = [[("Записаться", "1"), ("Мои заявки", "2")]]
+        if welcome and not is_owner:
+            text = (
+                f"Добро пожаловать в «{tenant_name}»!\n"
+                "Здесь можно записаться на услугу и посмотреть свои заявки.\n\n"
+                "Выберите действие:"
+            )
+        else:
+            text = f"Исполнитель услуги: {tenant_name}\nВыберите действие:"
         msg: dict[str, Any] = {
             "chat_id": chat_id,
-            "text": f"Исполнитель услуги: {tenant_name}\nВыберите действие:",
+            "text": text,
             "attachments": [self._kb(rows)],
         }
         if user_id is not None:
@@ -667,7 +770,7 @@ class DialogService:
                 master_uuid = uuid.UUID(ctx["master_id"])
                 d = dt.strptime(normalized, "%Y-%m-%d").date()
                 wh = self.schedule.list_working_hours(tenant.id, master_uuid, d.weekday())
-                no_work = (not wh) and self.schedule.has_any_working_hours(tenant.id, master_uuid)
+                no_work = (not wh) and self.schedule.has_schedule_configured(tenant.id, master_uuid)
                 day_off = any(e.type == "day_off" for e in self.schedule.list_exceptions(tenant.id, master_uuid, d))
                 if no_work or day_off:
                     self.db.commit()
@@ -840,7 +943,7 @@ class DialogService:
             context={"tenant_slug": chosen.slug},
         )
         self.db.commit()
-        return [self._menu_message(chat_id, chosen.display_name, max_user_id)]
+        return [self._menu_message(chat_id, chosen.display_name, max_user_id, welcome=True)]
 
     def _choose_service(self, session, tenant, chat_id: int, text: str, ctx: dict[str, Any], user_id: int | None = None):
         uid = user_id or ctx.get("max_user_id")
@@ -986,11 +1089,11 @@ class DialogService:
             buffer_minutes=service.buffer_minutes or 0,
             tenant_tz=tenant.timezone,
             days_ahead=1,
+            limit=200,
+            start_date=pref_day,
         )
         tz = __import__("zoneinfo").ZoneInfo(tenant.timezone)
-        slots = [
-            s for s in slots if s.start.astimezone(tz).date() == pref_day
-        ][:10]
+        slots = [s for s in slots if s.start.astimezone(tz).date() == pref_day]
         if not slots:
             self.db.commit()
             return [{
@@ -1092,7 +1195,7 @@ class DialogService:
         if wh_rows:
             windows = [(r.start_time, r.end_time) for r in wh_rows]
         else:
-            if self.schedule.has_any_working_hours(tenant.id, master_id):
+            if self.schedule.has_schedule_configured(tenant.id, master_id):
                 return False
             windows = [(dt.strptime("10:00","%H:%M").time(), dt.strptime("18:00","%H:%M").time())]
         inside = any(start.timetz().replace(tzinfo=None) >= ws and end.timetz().replace(tzinfo=None) <= we for ws, we in windows) if False else False
@@ -1238,7 +1341,7 @@ class DialogService:
         try:
             self.bookings.create(booking)
             self.db.flush()
-        except Exception:
+        except IntegrityError:
             self.db.rollback()
             session.current_step = sm.ENTER_DATE
             session.context = ctx
@@ -1247,6 +1350,18 @@ class DialogService:
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
                 "text": "Этот слот уже занят. Выберите другую дату/время.",
+            }]
+        except Exception:
+            self.db.rollback()
+            logger.exception("Booking creation failed for tenant=%s", tenant.id)
+            session.current_step = sm.ENTER_DATE
+            session.context = ctx
+            self.db.add(session)
+            self.db.commit()
+            return [{
+                "chat_id": chat_id, "user_id": max_user_id,
+                "text": "Не удалось создать заявку. Попробуйте ещё раз или выберите другое время.",
+                "attachments": [self._kb([[("Меню", "/menu")]])],
             }]
         self.customers.upsert(
             tenant_id=tenant.id,

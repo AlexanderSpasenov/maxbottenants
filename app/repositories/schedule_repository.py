@@ -28,6 +28,20 @@ class ScheduleRepository:
         return list(self.db.scalars(stmt).all())
 
     def has_any_working_hours(self, tenant_id: uuid.UUID, master_id: uuid.UUID | None) -> bool:
+        stmt = select(MasterWorkingHours.id).where(
+            MasterWorkingHours.tenant_id == tenant_id,
+            MasterWorkingHours.is_working.is_(True),
+        )
+        if master_id is not None:
+            stmt = stmt.where(or_(MasterWorkingHours.master_id == master_id, MasterWorkingHours.master_id.is_(None)))
+        return self.db.scalar(stmt.limit(1)) is not None
+
+    def has_schedule_configured(self, tenant_id: uuid.UUID, master_id: uuid.UUID | None) -> bool:
+        """True when any weekly rows exist, even if all are `is_working=False`.
+
+        Used to distinguish "no schedule configured" (fallback window) from
+        "configured but closed on this weekday".
+        """
         stmt = select(MasterWorkingHours.id).where(MasterWorkingHours.tenant_id == tenant_id)
         if master_id is not None:
             stmt = stmt.where(or_(MasterWorkingHours.master_id == master_id, MasterWorkingHours.master_id.is_(None)))

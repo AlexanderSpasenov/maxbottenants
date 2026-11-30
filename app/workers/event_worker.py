@@ -38,6 +38,53 @@ def process_pending_events(
             db.close()
 
 
+def _booking_service_master_names(db, booking) -> tuple[str, str]:
+    from app.repositories.catalog_repository import CatalogRepository
+
+    catalog = CatalogRepository(db)
+    service = catalog.get_service(booking.tenant_id, booking.service_id) if booking.service_id else None
+    master = catalog.get_master(booking.tenant_id, booking.master_id) if booking.master_id else None
+    return (
+        service.name if service is not None else "услуга",
+        master.display_name if master is not None else "специалист",
+    )
+
+
+def _booking_localized_when(db, booking) -> str:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from app.models.tenant import Tenant
+
+    tenant = db.get(Tenant, booking.tenant_id)
+    tz_name = getattr(tenant, "timezone", None) or "Europe/Moscow"
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("Europe/Moscow")
+
+    if booking.slot_start is not None:
+        start = booking.slot_start
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        return start.astimezone(tz).strftime("%d.%m.%Y %H:%M")
+    if booking.preferred_date:
+        try:
+            day = datetime.strptime(booking.preferred_date, "%Y-%m-%d").strftime("%d.%m.%Y")
+        except Exception:
+            day = str(booking.preferred_date)
+        if booking.preferred_time_range:
+            return f"{day} {booking.preferred_time_range}"
+        return day
+    return "дата не указана"
+
+
+def _booking_notice_parts(db, booking) -> tuple[str, str]:
+    service_name, master_name = _booking_service_master_names(db, booking)
+    when = _booking_localized_when(db, booking)
+    return (f"«{service_name}»", f"{master_name} — {when}")
+
+
 def expire_pending_bookings(db=None) -> int:
     from datetime import UTC, datetime
 
@@ -52,18 +99,20 @@ def expire_pending_bookings(db=None) -> int:
         members = TenantMemberRepository(db)
         expired = repo.expire_pending(datetime.now(UTC))
         for b in expired:
-            when = ""
-            if b.preferred_date:
-                when = f" на {b.preferred_date} {b.preferred_time_range or ''}".strip()
-            client_text = f"Бронь #{b.id}{when} истекла. Выберите другое время: /start"
+            service_label, master_when = _booking_notice_parts(db, b)
+            client_text = (
+                f"Бронь на {service_label} к специалисту {master_when} истекла. "
+                "Выберите другое время: /start"
+            )
             outbox.enqueue(
                 tenant_id=b.tenant_id,
                 chat_id=b.chat_id,
-                payload={"text": client_text},
+                payload={"text": client_text, "user_id": b.max_user_id},
                 dedupe_key=f"booking:{b.id}:expired_notify:client",
             )
             owner_text = (
-                f"Бронь #{b.id}{when} истекла (клиент не подтвердил/время ожидания вышло)."
+                f"Бронь на {service_label} к специалисту {master_when} истекла "
+                "(клиент не подтвердил/время ожидания вышло)."
             )
             for owner in members.list_active_owners(b.tenant_id):
                 outbox.enqueue(
@@ -103,11 +152,17 @@ def send_booking_reminders(db=None) -> int:
             Booking.owner_reminder_sent_at.is_(None),
         )).all())
         for b in owner_due:
+            service_label, master_when = _booking_notice_parts(db, b)
             for owner in members.list_active_owners(b.tenant_id):
                 outbox.enqueue(
                     tenant_id=b.tenant_id,
                     chat_id=owner.max_user_id,
-                    payload={"text": f"Напоминание: заявка #{b.id} ожидает подтверждения более 2 часов."},
+                    payload={
+                        "text": (
+                            f"Напоминание: заявка на {service_label} к специалисту {master_when} "
+                            "ожидает подтверждения более 2 часов."
+                        )
+                    },
                     dedupe_key=f"booking:{b.id}:owner_reminder:{owner.max_user_id}",
                 )
             b.owner_reminder_sent_at = now
@@ -122,10 +177,14 @@ def send_booking_reminders(db=None) -> int:
         )).all())
         for b in confirmed:
             delta = b.slot_start - now
+            service_label, master_when = _booking_notice_parts(db, b)
             if delta <= timedelta(hours=24) and b.reminder_24h_sent_at is None:
                 outbox.enqueue(
                     tenant_id=b.tenant_id, chat_id=b.chat_id,
-                    payload={"text": f"Напоминание: у вас запись завтра/в течение 24 часов. Заявка #{b.id}.", "user_id": b.max_user_id},
+                    payload={
+                        "text": f"Напоминание: вы записаны на {service_label} к специалисту {master_when}.",
+                        "user_id": b.max_user_id,
+                    },
                     dedupe_key=f"booking:{b.id}:reminder_24h:client",
                 )
                 b.reminder_24h_sent_at = now
@@ -133,7 +192,10 @@ def send_booking_reminders(db=None) -> int:
             if delta <= timedelta(hours=2) and b.reminder_2h_sent_at is None:
                 outbox.enqueue(
                     tenant_id=b.tenant_id, chat_id=b.chat_id,
-                    payload={"text": f"Напоминание: у вас запись менее чем через 2 часа. Заявка #{b.id}.", "user_id": b.max_user_id},
+                    payload={
+                        "text": f"Напоминание: визит на {service_label} к специалисту {master_when} — менее чем через 2 часа.",
+                        "user_id": b.max_user_id,
+                    },
                     dedupe_key=f"booking:{b.id}:reminder_2h:client",
                 )
                 b.reminder_2h_sent_at = now

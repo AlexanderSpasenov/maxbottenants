@@ -22,6 +22,7 @@ def normalize_max_event(payload: dict[str, Any]) -> dict[str, Any]:
     msg = _as_dict(raw.get("message"))
     body = _as_dict(msg.get("body"))
     sender = _as_dict(msg.get("sender") or msg.get("from") or msg.get("user"))
+    top_user = _as_dict(raw.get("user") or raw.get("from"))
     recipient = _as_dict(msg.get("recipient"))
     callback = _as_dict(raw.get("callback") or raw.get("callback_query"))
 
@@ -39,6 +40,8 @@ def normalize_max_event(payload: dict[str, Any]) -> dict[str, Any]:
         or _as_dict(callback.get("user")).get("id")
         or sender.get("user_id")
         or sender.get("id")
+        or top_user.get("user_id")
+        or top_user.get("id")
         or raw.get("user_id")
     )
     mid = msg.get("mid") or body.get("mid") or msg.get("id") or raw.get("message_id")
@@ -58,6 +61,15 @@ def normalize_max_event(payload: dict[str, Any]) -> dict[str, Any]:
     elif not text and callback_payload is not None:
         text = str(callback_payload)
 
+    # MAX sends deep-link start payloads as a top-level `payload` on `bot_started`
+    # (observed real payload: "barbershop"). Preserve it so the dialog layer can
+    # route it through the same `/start <payload>` handler as regular messages.
+    start_payload = raw.get("payload")
+    if start_payload is None:
+        start_payload = raw.get("start_payload")
+    if str(event_type) == "bot_started" and start_payload is not None:
+        text = f"/start {str(start_payload).strip()}"
+
     normalized = {
         "event_type": event_type,
         "timestamp": ts,
@@ -67,7 +79,8 @@ def normalize_max_event(payload: dict[str, Any]) -> dict[str, Any]:
         "callback_id": str(callback_id) if callback_id is not None else None,
         "text": str(text).strip() if text is not None else "",
         "callback_payload": callback_payload,
-        "sender_name": sender.get("name"),
+        "start_payload": start_payload,
+        "sender_name": sender.get("name") or top_user.get("name"),
         "raw": raw,
     }
     return normalized
