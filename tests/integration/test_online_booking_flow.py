@@ -1,4 +1,5 @@
-﻿from datetime import UTC, datetime, timedelta
+﻿from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,11 +8,12 @@ from app.db.session import get_db
 from app.main import create_app
 from app.models.booking import Booking
 from app.models.catalog import Master, Service, ServiceMaster
+from app.models.schedule import MasterWorkingHours
 from app.models.tenant import Tenant
 from app.models.tenant_link import TenantLink
 from app.models.tenant_member import TenantMember
 from app.repositories.tenant_link_repository import hash_token
-from app.services.scheduling.slots import Slot
+from app.services.scheduling.slots import Slot, get_available_slots
 from app.workers.event_worker import process_pending_events
 
 pytestmark = pytest.mark.integration
@@ -95,3 +97,41 @@ def test_online_booking_creates_confirmed_booking_with_slot(db_session, monkeypa
     assert b.status == "confirmed"
     assert b.slot_start is not None
     assert b.slot_end is not None
+
+
+def test_slot_engine_honors_explicit_future_start_date(db_session):
+    tenant = _seed(db_session)
+    master = db_session.query(Master).filter_by(tenant_id=tenant.id).one()
+    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    days = (2 - today.weekday()) % 7 or 7  # next Wednesday
+    target = today + timedelta(days=days)
+    db_session.add(
+        MasterWorkingHours(
+            tenant_id=tenant.id,
+            master_id=master.id,
+            weekday=2,
+            start_time=time(6, 0),
+            end_time=time(23, 30),
+            is_working=True,
+        )
+    )
+    db_session.commit()
+
+    slots = get_available_slots(
+        db=db_session,
+        tenant_id=tenant.id,
+        master_id=master.id,
+        service_duration_minutes=60,
+        buffer_minutes=0,
+        tenant_tz=tenant.timezone,
+        days_ahead=1,
+        limit=200,
+        start_date=target,
+    )
+    assert slots
+    tz = ZoneInfo(tenant.timezone)
+    assert all(s.start.astimezone(tz).date() == target for s in slots)
+    local_times = [s.start.astimezone(tz).strftime("%H:%M") for s in slots]
+    assert local_times[0] == "06:00"
+    assert "22:00" in local_times
+    assert "22:30" in local_times

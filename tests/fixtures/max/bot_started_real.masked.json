@@ -1,0 +1,13 @@
+{
+  "update_type": "bot_started",
+  "timestamp": 1795793162000,
+  "chat_id": 563150000,
+  "user": {
+    "user_id": 56253000,
+    "name": "Александр",
+    "first_name": "Александр",
+    "last_name": "",
+    "is_bot": false
+  },
+  "payload": "salon-a"
+}

@@ -109,3 +109,27 @@ def test_start_without_slug_returns_menu_for_known_tenant(db_session):
     assert len(texts) >= 2
     assert "Выберите действие" in texts[-1]
     assert (msgs[-1].payload or {}).get("user_id") == 701
+
+
+def test_bot_started_deep_link_enters_client_mode(db_session):
+    tenant = Tenant(slug="salon-a", display_name="Salon A", status="active")
+    db_session.add(tenant)
+    db_session.commit()
+    payload = json.loads(
+        Path("tests/fixtures/max/bot_started_real.masked.json").read_text(encoding="utf-8")
+    )
+    client = _client_with_db(db_session)
+    r = client.post("/webhook/max", json=payload)
+    assert r.status_code == 200
+    process_pending_events(batch_size=50, db=db_session)
+
+    msgs = db_session.query(OutboxMessage).filter(OutboxMessage.chat_id == 563150000).all()
+    assert msgs
+    texts = [(m.payload or {}).get("text", "") for m in msgs]
+    assert any("Добро пожаловать в «Salon A»" in t for t in texts)
+    assert not any("Кто вы?" in t for t in texts)
+    reply = next(m for m in msgs if "Добро пожаловать" in (m.payload or {}).get("text", ""))
+    assert (reply.payload or {}).get("user_id") == 56253000
+    serialized = str([m.payload for m in msgs])
+    assert "Записаться" in serialized
+    assert "Мои заявки" in serialized

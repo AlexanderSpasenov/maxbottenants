@@ -111,3 +111,49 @@ def test_replay_fixture_is_idempotent(db_session):
     key = r1.json()["event_key"]
     events = db_session.query(WebhookEvent).filter_by(event_key=key).all()
     assert len(events) == 1
+
+
+def test_claim_pending_marks_exhausted_events_dead(db_session):
+    repo = WebhookEventRepository(db_session)
+    event, created = repo.create_received(
+        event_key="max:message_created:mid-exhausted-1",
+        event_type="message_created",
+        payload={"update_type": "message_created", "message": {"mid": "mid-exhausted-1"}},
+    )
+    assert created
+    event.status = "failed"
+    event.attempts = 10
+    db_session.add(event)
+    db_session.commit()
+
+    claimed = repo.claim_pending(limit=10, max_attempts=10)
+    assert all(e.id != event.id for e in claimed)
+
+    db_session.refresh(event)
+    assert event.status == "dead"
+    assert "retry limit" in (event.last_error or "")
+
+    # A dead event must never be claimed again.
+    assert repo.claim_pending(limit=10, max_attempts=10) == []
+    db_session.refresh(event)
+    assert event.status == "dead"
+
+
+def test_claim_pending_stops_at_retry_limit(db_session):
+    repo = WebhookEventRepository(db_session)
+    event, _ = repo.create_received(
+        event_key="max:message_created:mid-retry-limit-1",
+        event_type="message_created",
+        payload={"update_type": "message_created", "message": {"mid": "mid-retry-limit-1"}},
+    )
+    for _ in range(10):
+        claimed = repo.claim_pending(limit=10, max_attempts=10)
+        assert event.id in [e.id for e in claimed]
+        repo.mark_failed(event, "boom")
+    db_session.refresh(event)
+    assert event.attempts == 10
+    assert event.status == "failed"
+
+    assert repo.claim_pending(limit=10, max_attempts=10) == []
+    db_session.refresh(event)
+    assert event.status == "dead"
