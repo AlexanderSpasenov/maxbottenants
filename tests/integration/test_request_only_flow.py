@@ -1,3 +1,6 @@
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -6,6 +9,7 @@ from app.main import create_app
 from app.models.booking import Booking
 from app.models.catalog import Master, Service, ServiceMaster
 from app.models.outbox import OutboxMessage
+from app.models.schedule import MasterWorkingHours
 from app.models.tenant import Tenant
 from app.models.tenant_link import TenantLink
 from app.models.tenant_member import TenantMember
@@ -25,7 +29,7 @@ def _client_with_db(db_session):
     return TestClient(app)
 
 
-def _seed(db):
+def _seed(db, *, with_hours=True):
     t1 = Tenant(
         slug="salon-a",
         display_name="Salon A",
@@ -89,8 +93,25 @@ def _seed(db):
             ),
         ]
     )
+    if with_hours:
+        for master in (m1, m2):
+            for weekday in range(7):
+                db.add(
+                    MasterWorkingHours(
+                        tenant_id=master.tenant_id,
+                        master_id=master.id,
+                        weekday=weekday,
+                        start_time=time(10, 0),
+                        end_time=time(18, 0),
+                        is_working=True,
+                    )
+                )
     db.commit()
     return t1, t2
+
+
+def _future_day(days: int = 2) -> str:
+    return (datetime.now(ZoneInfo("Europe/Moscow")).date() + timedelta(days=days)).isoformat()
 
 
 def _msg(chat_id: int, user_id: int, text: str, mid: str):
@@ -109,13 +130,14 @@ def _msg(chat_id: int, user_id: int, text: str, mid: str):
 def test_request_only_happy_path_creates_booking_and_notifies_owner(db_session):
     t1, _ = _seed(db_session)
     client = _client_with_db(db_session)
+    day = _future_day()
 
     steps = [
         _msg(100, 200, "/start tenant-a-client-token", "m1"),
         _msg(100, 200, "1", "m2"),  # book
         _msg(100, 200, "1", "m3"),  # service
         _msg(100, 200, "1", "m4"),  # master
-        _msg(100, 200, "2026-12-01", "m5"),
+        _msg(100, 200, day, "m5"),
         _msg(100, 200, "15:00-17:00", "m6"),
         _msg(100, 200, "Иван", "m7"),
         _msg(100, 200, "+79990000000", "m8"),
@@ -152,19 +174,20 @@ def test_request_only_conflict_blocks_overlapping_unconfirmed_booking(db_session
     app = _client_with_db(db_session)
     t1, _ = _seed(db_session)
     db_session.commit()
+    day = _future_day()
 
     base = [
         ("/start salon-a", "салон A"),
         ("1", "Выберите услугу"),
         ("1", "Выберите специалиста"),
         ("1", "Выберите дату"),
-        ("2026-12-02", "Выберите время"),
+        (day, "Выберите время"),
         ("11:00", "Как вас зовут?"),
         ("Иван", "Контактный телефон"),
         ("+79990000001", "Проверьте заявку"),
         ("1", "Заявка создана"),
     ]
-    for mid_i, (text, expected) in enumerate(base):
+    for mid_i, (text, _) in enumerate(base):
         r = app.post("/webhook/max", json=_msg(100, 200, text, f"c1-{mid_i}"))
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)
@@ -178,13 +201,13 @@ def test_request_only_conflict_blocks_overlapping_unconfirmed_booking(db_session
         ("1", "Выберите услугу"),
         ("1", "Выберите специалиста"),
         ("1", "Выберите дату"),
-        ("2026-12-02", "Выберите время"),
+        (day, "Выберите время"),
         ("11:30", "Как вас зовут?"),
         ("Петр", "Контактный телефон"),
         ("+79990000002", "Проверьте заявку"),
         ("1", "уже занято"),
     ]
-    for mid_i, (text, expected) in enumerate(base2):
+    for mid_i, (text, _) in enumerate(base2):
         r = app.post("/webhook/max", json=_msg(101, 201, text, f"c2-{mid_i}"))
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)
@@ -195,6 +218,7 @@ def test_request_only_conflict_blocks_overlapping_unconfirmed_booking(db_session
 def test_owner_confirm_updates_booking_and_notifies_client(db_session):
     t1, _ = _seed(db_session)
     client = _client_with_db(db_session)
+    day = _future_day()
 
     # create booking via flow
     for text, mid in [
@@ -202,7 +226,7 @@ def test_owner_confirm_updates_booking_and_notifies_client(db_session):
         ("1", "c2"),
         ("1", "c3"),
         ("1", "c4"),
-        ("2026-12-01", "c5"),
+        (day, "c5"),
         ("15:00-17:00", "c6"),
         ("Иван", "c7"),
         ("+79990000000", "c8"),
@@ -233,6 +257,7 @@ def test_owner_confirm_updates_booking_and_notifies_client(db_session):
 def test_owner_cannot_manage_other_tenant_booking(db_session):
     t1, t2 = _seed(db_session)
     client = _client_with_db(db_session)
+    day = _future_day()
 
     # create booking in tenant A
     for text, mid in [
@@ -240,7 +265,7 @@ def test_owner_cannot_manage_other_tenant_booking(db_session):
         ("1", "x2"),
         ("1", "x3"),
         ("1", "x4"),
-        ("2026-12-01", "x5"),
+        (day, "x5"),
         ("15:00-17:00", "x6"),
         ("Иван", "x7"),
         ("+79990000000", "x8"),
@@ -260,15 +285,21 @@ def test_owner_cannot_manage_other_tenant_booking(db_session):
 
 
 def test_service_master_link_is_respected_and_no_fallback_to_unlinked(db_session):
-    from datetime import time
-    from app.models.schedule import MasterWorkingHours
-
-    t1, _ = _seed(db_session)
+    t1, _ = _seed(db_session, with_hours=False)
     # linked master m1 has no working hours; unlinked master m_extra is bookable
     m_extra = Master(tenant_id=t1.id, external_key="m_extra", display_name="Extra", is_active=True)
     db_session.add(m_extra)
     db_session.flush()
-    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m_extra.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    db_session.add(
+        MasterWorkingHours(
+            tenant_id=t1.id,
+            master_id=m_extra.id,
+            weekday=2,
+            start_time=time(10, 0),
+            end_time=time(18, 0),
+            is_working=True,
+        )
+    )
     db_session.commit()
 
     client = _client_with_db(db_session)
@@ -281,26 +312,47 @@ def test_service_master_link_is_respected_and_no_fallback_to_unlinked(db_session
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)
 
-    from app.models.outbox import OutboxMessage
-    msgs = db_session.query(OutboxMessage).filter_by(tenant_id=t1.id, chat_id=100).order_by(OutboxMessage.id.desc()).all()
+    msgs = (
+        db_session.query(OutboxMessage)
+        .filter_by(chat_id=100)
+        .order_by(OutboxMessage.id.desc())
+        .all()
+    )
     payload_texts = [m.payload.get("text","") for m in msgs]
     assert any("нет настроенного рабочего расписания" in t for t in payload_texts)
     assert all("Extra" not in str(m.payload) for m in msgs[:5])
 
 
 def test_service_master_link_shows_only_linked_bookable_masters(db_session):
-    from datetime import time
-    from app.models.schedule import MasterWorkingHours
-
-    t1, _ = _seed(db_session)
+    t1, _ = _seed(db_session, with_hours=False)
     # make linked master bookable
     m1 = db_session.query(Master).filter_by(tenant_id=t1.id, external_key="m1").one()
-    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m1.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    db_session.add(
+        MasterWorkingHours(
+            tenant_id=t1.id,
+            master_id=m1.id,
+            weekday=2,
+            start_time=time(10, 0),
+            end_time=time(18, 0),
+            is_working=True,
+        )
+    )
     # unlinked bookable master should not appear
-    m_extra = Master(tenant_id=t1.id, external_key="m_extra2", display_name="Extra2", is_active=True)
+    m_extra = Master(
+        tenant_id=t1.id, external_key="m_extra2", display_name="Extra2", is_active=True
+    )
     db_session.add(m_extra)
     db_session.flush()
-    db_session.add(MasterWorkingHours(tenant_id=t1.id, master_id=m_extra.id, weekday=2, start_time=time(10,0), end_time=time(18,0), is_working=True))
+    db_session.add(
+        MasterWorkingHours(
+            tenant_id=t1.id,
+            master_id=m_extra.id,
+            weekday=2,
+            start_time=time(10, 0),
+            end_time=time(18, 0),
+            is_working=True,
+        )
+    )
     db_session.commit()
 
     client = _client_with_db(db_session)
@@ -313,7 +365,12 @@ def test_service_master_link_shows_only_linked_bookable_masters(db_session):
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)
 
-    msgs = db_session.query(OutboxMessage).filter_by(tenant_id=t1.id, chat_id=100).order_by(OutboxMessage.id.desc()).all()
+    msgs = (
+        db_session.query(OutboxMessage)
+        .filter_by(chat_id=100)
+        .order_by(OutboxMessage.id.desc())
+        .all()
+    )
     recent_payloads = [str(m.payload) for m in msgs[:5]]
     assert any("Anna" in p for p in recent_payloads)
     assert all("Extra2" not in p for p in recent_payloads)

@@ -41,7 +41,9 @@ def _seed(db, *, status: str, expires_at=None, slot_start=None):
         buffer_minutes=0,
         is_active=True,
     )
-    master = Master(tenant_id=tenant.id, external_key="varvara", display_name="Варвара", is_active=True)
+    master = Master(
+        tenant_id=tenant.id, external_key="varvara", display_name="Варвара", is_active=True
+    )
     db.add_all([service, master])
     db.flush()
     booking = Booking(

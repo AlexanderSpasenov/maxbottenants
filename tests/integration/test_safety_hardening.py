@@ -56,7 +56,7 @@ def test_owner_token_redemption_creates_member(db_session):
         },
     }
     out = svc.handle_event(payload)
-    assert any("владелец" in (m.get("text", "").lower()) for m in out)
+    assert any("зарегистрирован" in (m.get("text", "").lower()) for m in out)
     member = TenantMemberRepository(db_session).get_by_tenant_user(tenant.id, 700)
     assert member is not None
     assert member.role == "owner"

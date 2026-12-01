@@ -29,7 +29,7 @@ def _client_with_db(db_session):
     return TestClient(app)
 
 
-def _seed(db):
+def _seed(db, *, with_hours=True):
     t = Tenant(
         slug="salon-ob",
         display_name="Salon OB",
@@ -49,6 +49,18 @@ def _seed(db):
     db.add(ServiceMaster(tenant_id=t.id, service_id=s.id, master_id=m.id, is_active=True))
     db.add(TenantMember(tenant_id=t.id, max_user_id=900010, role="owner", is_active=True))
     db.add(TenantLink(tenant_id=t.id, token_hash=hash_token("ob-client"), link_type="client"))
+    if with_hours:
+        for weekday in range(7):
+            db.add(
+                MasterWorkingHours(
+                    tenant_id=t.id,
+                    master_id=m.id,
+                    weekday=weekday,
+                    start_time=time(6, 0),
+                    end_time=time(23, 30),
+                    is_working=True,
+                )
+            )
     db.commit()
     return t
 
@@ -69,7 +81,8 @@ def _msg(chat_id, user_id, text, mid):
 def test_online_booking_creates_confirmed_booking_with_slot(db_session, monkeypatch):
     t = _seed(db_session)
     client = _client_with_db(db_session)
-    slot_start = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
+    day = (datetime.now(ZoneInfo("Europe/Moscow")) + timedelta(days=1)).date()
+    slot_start = datetime.combine(day, time(9, 0), tzinfo=ZoneInfo("Europe/Moscow")).astimezone(UTC)
     slot_end = slot_start + timedelta(minutes=60)
     monkeypatch.setattr(
         "app.services.scheduling.slots.get_available_slots",
@@ -80,7 +93,7 @@ def test_online_booking_creates_confirmed_booking_with_slot(db_session, monkeypa
         _msg(100, 200, "1", "m2"),
         _msg(100, 200, "1", "m3"),
         _msg(100, 200, "1", "m4"),
-        _msg(100, 200, "2026-12-02", "m5"),
+        _msg(100, 200, day.isoformat(), "m5"),
         _msg(100, 200, "1", "m6"),
         _msg(100, 200, "Ivan", "m7"),
         _msg(100, 200, "+79990000001", "m8"),
@@ -100,7 +113,7 @@ def test_online_booking_creates_confirmed_booking_with_slot(db_session, monkeypa
 
 
 def test_slot_engine_honors_explicit_future_start_date(db_session):
-    tenant = _seed(db_session)
+    tenant = _seed(db_session, with_hours=False)
     master = db_session.query(Master).filter_by(tenant_id=tenant.id).one()
     today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     days = (2 - today.weekday()) % 7 or 7  # next Wednesday

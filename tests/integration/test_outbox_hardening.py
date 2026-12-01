@@ -1,8 +1,17 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from app.repositories.outbox_repository import OutboxRepository
 
 pytestmark = pytest.mark.integration
+
+
+def _make_due(db_session, msg) -> None:
+    # Production applies backoff, so force a clearly past due time for determinism.
+    msg.next_attempt_at = datetime.now(UTC) - timedelta(seconds=60)
+    db_session.add(msg)
+    db_session.commit()
 
 
 def test_outbox_dead_after_max_attempts(db_session):
@@ -17,11 +26,8 @@ def test_outbox_dead_after_max_attempts(db_session):
         m = claimed[0]
         repo.mark_failed(m, f"err{i+1}", max_attempts=3)
         db_session.refresh(msg)
-        # force due for test determinism (production uses backoff)
         if msg.status != "dead":
-            msg.next_attempt_at = msg.scheduled_at
-            db_session.add(msg)
-            db_session.commit()
+            _make_due(db_session, msg)
 
     assert msg.status == "dead"
     assert msg.attempts == 3
@@ -48,9 +54,7 @@ def test_outbox_dead_after_max_attempts(db_session):
         repo.mark_failed(m, f"again{i+1}", max_attempts=3)
         db_session.refresh(msg)
         if msg.status != "dead":
-            msg.next_attempt_at = msg.scheduled_at
-            db_session.add(msg)
-            db_session.commit()
+            _make_due(db_session, msg)
     assert msg.status == "dead"
     repo.requeue_dead(limit=10, reset_attempts=True)
     db_session.refresh(msg)

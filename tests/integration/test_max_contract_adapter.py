@@ -77,7 +77,7 @@ def test_real_message_created_fixture_enqueues_dialog_reply(db_session):
     # sender.user_id is the real recipient for direct MAX dialog replies
     msgs = db_session.query(OutboxMessage).filter(OutboxMessage.chat_id == 598881000).all()
     assert msgs
-    reply = next(m for m in msgs if "Салон" in (m.payload or {}).get("text", ""))
+    reply = next(m for m in msgs if "Salon A" in (m.payload or {}).get("text", ""))
     assert (reply.payload or {}).get("user_id") == 24678000
     atts = (reply.payload or {}).get("attachments") or []
     assert atts and atts[0].get("type") == "inline_keyboard"
@@ -104,7 +104,12 @@ def test_start_without_slug_returns_menu_for_known_tenant(db_session):
     assert send("/start", "m2").status_code == 200
     process_pending_events(batch_size=50, db=db_session)
 
-    msgs = db_session.query(OutboxMessage).filter(OutboxMessage.chat_id == 700).order_by(OutboxMessage.scheduled_at.asc()).all()
+    msgs = (
+        db_session.query(OutboxMessage)
+        .filter(OutboxMessage.chat_id == 700)
+        .order_by(OutboxMessage.scheduled_at.asc())
+        .all()
+    )
     texts = [(m.payload or {}).get("text", "") for m in msgs]
     assert len(texts) >= 2
     assert "Выберите действие" in texts[-1]

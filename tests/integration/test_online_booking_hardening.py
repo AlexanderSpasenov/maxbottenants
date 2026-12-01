@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from app.db.session import get_db
 from app.main import create_app
 from app.models.booking import Booking
 from app.models.catalog import Master, Service, ServiceMaster
+from app.models.schedule import MasterWorkingHours
 from app.models.tenant import Tenant
 from app.models.tenant_link import TenantLink
 from app.models.tenant_member import TenantMember
@@ -49,6 +51,17 @@ def _seed(db, *, auto_confirm=True):
     db.add(ServiceMaster(tenant_id=t.id, service_id=s.id, master_id=m.id, is_active=True))
     db.add(TenantMember(tenant_id=t.id, max_user_id=900010, role="owner", is_active=True))
     db.add(TenantLink(tenant_id=t.id, token_hash=hash_token("oh-client"), link_type="client"))
+    for weekday in range(7):
+        db.add(
+            MasterWorkingHours(
+                tenant_id=t.id,
+                master_id=m.id,
+                weekday=weekday,
+                start_time=time(6, 0),
+                end_time=time(23, 30),
+                is_working=True,
+            )
+        )
     db.commit()
     return t, s, m
 
@@ -65,7 +78,13 @@ def _msg(chat_id, user_id, text, mid):
     }
 
 
-def _flow_steps(date_str="2026-12-02"):
+def _booking_day_and_slot():
+    day = (datetime.now(ZoneInfo("Europe/Moscow")) + timedelta(days=1)).date()
+    slot_start = datetime.combine(day, time(9, 0), tzinfo=ZoneInfo("Europe/Moscow")).astimezone(UTC)
+    return day, slot_start, slot_start + timedelta(minutes=60)
+
+
+def _flow_steps(date_str):
     return [
         _msg(100, 200, "/start oh-client", "m1"),
         _msg(100, 200, "1", "m2"),
@@ -81,8 +100,7 @@ def _flow_steps(date_str="2026-12-02"):
 
 def test_online_booking_conflict_rejected(db_session, monkeypatch):
     t, s, m = _seed(db_session, auto_confirm=True)
-    slot_start = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
-    slot_end = slot_start + timedelta(minutes=60)
+    day, slot_start, slot_end = _booking_day_and_slot()
     db_session.add(Booking(
         tenant_id=t.id, max_user_id=1, chat_id=1, service_id=s.id, master_id=m.id,
         slot_start=slot_start, slot_end=slot_end, status="confirmed",
@@ -95,7 +113,7 @@ def test_online_booking_conflict_rejected(db_session, monkeypatch):
         lambda **kwargs: [Slot(start=slot_start, end=slot_end)],
     )
     client = _client_with_db(db_session)
-    for p in _flow_steps():
+    for p in _flow_steps(day.isoformat()):
         r = client.post("/webhook/max", json=p)
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)
@@ -105,14 +123,13 @@ def test_online_booking_conflict_rejected(db_session, monkeypatch):
 
 def test_online_booking_pending_confirmation_expires(db_session, monkeypatch):
     t, _, _ = _seed(db_session, auto_confirm=False)
-    slot_start = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
-    slot_end = slot_start + timedelta(minutes=60)
+    day, slot_start, slot_end = _booking_day_and_slot()
     monkeypatch.setattr(
         "app.services.scheduling.slots.get_available_slots",
         lambda **kwargs: [Slot(start=slot_start, end=slot_end)],
     )
     client = _client_with_db(db_session)
-    for p in _flow_steps():
+    for p in _flow_steps(day.isoformat()):
         r = client.post("/webhook/max", json=p)
         assert r.status_code == 200
     process_pending_events(batch_size=50, db=db_session)

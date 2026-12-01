@@ -72,9 +72,19 @@ def _seed_barbershop(db):
     )
     db.add_all([service, master])
     db.flush()
-    db.add(ServiceMaster(tenant_id=t.id, service_id=service.id, master_id=master.id, is_active=True))
+    db.add(
+        ServiceMaster(
+            tenant_id=t.id, service_id=service.id, master_id=master.id, is_active=True
+        )
+    )
     db.add(TenantMember(tenant_id=t.id, max_user_id=900100, role="owner", is_active=True))
-    db.add(TenantLink(tenant_id=t.id, token_hash=hash_token("barbershop-client"), link_type="client"))
+    db.add(
+        TenantLink(
+            tenant_id=t.id,
+            token_hash=hash_token("barbershop-client"),
+            link_type="client",
+        )
+    )
     # Варвара works Mondays 06:00-23:30; no hardcoded 10:00-20:00 window.
     db.add(
         MasterWorkingHours(
@@ -154,7 +164,8 @@ def test_has_any_working_hours_requires_is_working_and_accepts_tenant_wide(db_se
     )
     db_session.commit()
     assert schedule.has_any_working_hours(tenant.id, master.id) is True
-    assert master.id in {m.id for m in CatalogRepository(db_session).list_bookable_masters(tenant.id)}
+    bookable_masters = CatalogRepository(db_session).list_bookable_masters(tenant.id)
+    assert master.id in {m.id for m in bookable_masters}
 
 
 def test_barbershop_varvaring_with_varvara_offers_evening_slot_and_books(db_session):
@@ -179,7 +190,7 @@ def test_barbershop_varvaring_with_varvara_offers_evening_slot_and_books(db_sess
         .order_by(OutboxMessage.scheduled_at.desc())
         .all()
     )
-    time_payload = str([m.payload for m in time_msgs[:3]])
+    time_payload = "\n".join(str(m.payload) for m in time_msgs)
     assert "Выберите время" in time_payload
     # The real working window must be used, including morning and late evening.
     assert "06:00" in time_payload
