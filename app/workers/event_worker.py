@@ -209,8 +209,15 @@ def send_booking_reminders(db=None) -> int:
             db.close()
 
 
-def process_outbox_messages(batch_size: int = 100, max_attempts: int = 5) -> int:
-    db = SessionLocal()
+async def send_outbox_batch(
+    *,
+    db=None,
+    batch_size: int = 100,
+    max_attempts: int = 5,
+) -> int:
+    """Send one claim batch inside a single event loop for connection reuse."""
+    owns_session = db is None
+    db = db or SessionLocal()
     try:
         repo = OutboxRepository(db)
         messages = repo.claim_pending(limit=batch_size, max_attempts=max_attempts)
@@ -223,10 +230,17 @@ def process_outbox_messages(batch_size: int = 100, max_attempts: int = 5) -> int
                     repo.mark_failed(msg, "empty payload.text", max_attempts=max_attempts)
                     continue
                 send_kwargs = {}
-                for k in ("user_id", "chat_id", "attachments", "format", "notify", "disable_link_preview"):
-                    if k in payload and payload[k] is not None:
-                        send_kwargs[k] = payload[k]
-                asyncio.run(send_text(msg.chat_id, text, **send_kwargs))
+                for key in (
+                    "user_id",
+                    "chat_id",
+                    "attachments",
+                    "format",
+                    "notify",
+                    "disable_link_preview",
+                ):
+                    if key in payload and payload[key] is not None:
+                        send_kwargs[key] = payload[key]
+                await send_text(msg.chat_id, text, **send_kwargs)
                 repo.mark_sent(msg)
                 sent += 1
             except Exception as exc:
@@ -234,7 +248,14 @@ def process_outbox_messages(batch_size: int = 100, max_attempts: int = 5) -> int
                 repo.mark_failed(msg, str(exc), max_attempts=max_attempts)
         return sent
     finally:
-        db.close()
+        if owns_session:
+            db.close()
+
+
+def process_outbox_messages(batch_size: int = 100, max_attempts: int = 5, db=None) -> int:
+    return asyncio.run(
+        send_outbox_batch(db=db, batch_size=batch_size, max_attempts=max_attempts)
+    )
 
 
 def run_retention_cleanup() -> dict[str, int | bool]:

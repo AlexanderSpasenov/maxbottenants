@@ -108,6 +108,14 @@ class WebhookEventRepository:
         # Backward-compatible name; now atomically claims events for processing.
         return self.claim_pending(limit=limit)
 
+    def claim_for_inline(self, event: WebhookEvent) -> None:
+        """Claim a freshly received event for immediate reply in the webhook request."""
+        event.status = "processing"
+        event.attempts = (event.attempts or 0) + 1
+        event.processing_started_at = datetime.now(UTC)
+        self.db.add(event)
+        self.db.commit()
+
     def mark_processed(self, event: WebhookEvent) -> None:
         event.status = "processed"
         event.processed_at = datetime.now(UTC)

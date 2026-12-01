@@ -19,7 +19,7 @@ class WebhookEventProcessor:
         self.repo = WebhookEventRepository(db)
         self.dialogs = DialogService(db)
 
-    def process(self, event: WebhookEvent) -> None:
+    def process(self, event: WebhookEvent, *, answer_callback: bool = True) -> None:
         try:
             logger.info(
                 "Processing webhook event id=%s key=%s type=%s attempts=%s",
@@ -56,16 +56,24 @@ class WebhookEventProcessor:
                         dedupe_key=dedupe,
                     )
             # Best-effort: acknowledge callback to remove MAX client loading state.
-            try:
-                if (event.event_type or "") == "message_callback":
-                    from app.services.webhooks.normalizer import normalize_max_event
-                    from app.services.max.sender import get_max_client
-                    import asyncio
-                    cb_id = normalize_max_event(event.payload or {}).get("callback_id")
-                    if cb_id:
-                        asyncio.run(get_max_client().answer_callback(str(cb_id)))
-            except Exception:
-                logger.warning("Callback answer failed for event=%s", event.event_key, exc_info=True)
+            # The inline webhook path answers it asynchronously instead.
+            if answer_callback:
+                try:
+                    if (event.event_type or "") == "message_callback":
+                        import asyncio
+
+                        from app.services.max.sender import get_max_client
+                        from app.services.webhooks.normalizer import normalize_max_event
+
+                        cb_id = normalize_max_event(event.payload or {}).get("callback_id")
+                        if cb_id:
+                            asyncio.run(get_max_client().answer_callback(str(cb_id)))
+                except Exception:
+                    logger.warning(
+                        "Callback answer failed for event=%s",
+                        event.event_key,
+                        exc_info=True,
+                    )
             self.repo.mark_processed(event)
         except Exception as exc:
             logger.exception("Webhook event processing failed: %s", event.event_key)

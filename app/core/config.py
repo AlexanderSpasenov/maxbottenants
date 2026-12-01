@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     max_webhook_secret: str = ""
     max_tls_verify: str = "true"  # true|false|/path/to/ca.pem
     max_webhook_enabled: bool = False
+    # Reply to MAX webhooks in the request itself instead of waiting for the worker.
+    max_inline_reply_enabled: bool = False
     worker_batch_size: int = 100
     worker_stale_processing_seconds: int = 300
     outbox_max_attempts: int = 5
