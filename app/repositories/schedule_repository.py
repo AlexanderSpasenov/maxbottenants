@@ -33,7 +33,12 @@ class ScheduleRepository:
             MasterWorkingHours.is_working.is_(True),
         )
         if master_id is not None:
-            stmt = stmt.where(or_(MasterWorkingHours.master_id == master_id, MasterWorkingHours.master_id.is_(None)))
+            stmt = stmt.where(
+                or_(
+                    MasterWorkingHours.master_id == master_id,
+                    MasterWorkingHours.master_id.is_(None),
+                )
+            )
         return self.db.scalar(stmt.limit(1)) is not None
 
     def has_schedule_configured(self, tenant_id: uuid.UUID, master_id: uuid.UUID | None) -> bool:
@@ -44,7 +49,12 @@ class ScheduleRepository:
         """
         stmt = select(MasterWorkingHours.id).where(MasterWorkingHours.tenant_id == tenant_id)
         if master_id is not None:
-            stmt = stmt.where(or_(MasterWorkingHours.master_id == master_id, MasterWorkingHours.master_id.is_(None)))
+            stmt = stmt.where(
+                or_(
+                    MasterWorkingHours.master_id == master_id,
+                    MasterWorkingHours.master_id.is_(None),
+                )
+            )
         return self.db.scalar(stmt.limit(1)) is not None
 
     def list_weekly_hours_for_master(self, tenant_id: uuid.UUID, master_id: uuid.UUID) -> list[MasterWorkingHours]:

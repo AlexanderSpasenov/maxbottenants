@@ -138,7 +138,11 @@ class DialogService:
                         context={"tenant_slug": tenant.slug},
                     )
                     self.db.commit()
-                    return [self._menu_message(chat_id, tenant.display_name, max_user_id, welcome=True)]
+                    return [
+                        self._menu_message(
+                            chat_id, tenant.display_name, max_user_id, welcome=True
+                        )
+                    ]
                 if link.link_type in {"owner", "admin"}:
                     valid = self.links.get_valid_by_token(token)
                     if valid is None:
@@ -231,7 +235,15 @@ class DialogService:
                     context={"tenant_slug": tenant.slug, "role": member.role if member else "client"},
                 )
                 self.db.commit()
-                return [self._menu_message(chat_id, tenant.display_name, max_user_id, is_owner=bool(member and member.role == "owner"), welcome=True)]
+                return [
+                    self._menu_message(
+                        chat_id,
+                        tenant.display_name,
+                        max_user_id,
+                        is_owner=bool(member and member.role == "owner"),
+                        welcome=True,
+                    )
+                ]
             session.current_step = sm.CHOOSE_TENANT
             session.context = {"role": "client"}
             self.db.add(session)
@@ -521,7 +533,9 @@ class DialogService:
             wh_rows = self.schedule.list_working_hours(tenant.id, master_uuid, selected.weekday())
             if wh_rows:
                 windows = [(r.start_time, r.end_time) for r in wh_rows]
-            elif master_uuid is None or not self.schedule.has_schedule_configured(tenant.id, master_uuid):
+            elif master_uuid is None or not self.schedule.has_schedule_configured(
+                tenant.id, master_uuid
+            ):
                 windows = [(dt_time(10, 0), dt_time(18, 0))]
             exceptions = self.schedule.list_exceptions(tenant.id, master_uuid, selected)
             if any(e.type == "day_off" for e in exceptions):
@@ -567,7 +581,9 @@ class DialogService:
                         slot_end=candidate_end,
                     ):
                         continue
-                    if not self._master_window_available(tenant, master_uuid, candidate_start, candidate_end):
+                    if not self._master_window_available(
+                        tenant, master_uuid, candidate_start, candidate_end
+                    ):
                         continue
 
                 label = candidate_start.strftime("%H:%M")
@@ -626,7 +642,15 @@ class DialogService:
             return f"https://max.ru/{username}?start={slug}"
         return f"/start {slug}"
 
-    def _menu_message(self, chat_id: int, tenant_name: str, user_id: int | None = None, is_owner: bool = False, tenant=None, welcome: bool = False) -> dict[str, Any]:
+    def _menu_message(
+        self,
+        chat_id: int,
+        tenant_name: str,
+        user_id: int | None = None,
+        is_owner: bool = False,
+        tenant=None,
+        welcome: bool = False,
+    ) -> dict[str, Any]:
         if is_owner:
             rows = [[("Записать клиента", "1"), ("Все заявки", "owner:bookings")], [("Заявки администратора", "2")]]
             rows.append([("Ссылка для клиента", "owner:copy_link"), ("Услуги и специалисты", "owner:catalog")])
@@ -636,11 +660,15 @@ class DialogService:
         if welcome and not is_owner:
             text = (
                 f"Добро пожаловать в «{tenant_name}»!\n"
-                "Здесь можно записаться на услугу и посмотреть свои заявки.\n\n"
+                "Здесь можно записаться на услугу "
+                "и посмотреть свои заявки.\n\n"
                 "Выберите действие:"
             )
         else:
-            text = f"Исполнитель услуги: {tenant_name}\nВыберите действие:"
+            text = (
+                f"Исполнитель услуги: {tenant_name}\n"
+                "Выберите действие:"
+            )
         msg: dict[str, Any] = {
             "chat_id": chat_id,
             "text": text,
@@ -864,7 +892,9 @@ class DialogService:
                 if ws and we:
                     master_uuid = uuid.UUID(ctx["master_id"])
                     conflict = self.bookings.has_conflicting_booking(tenant_id=tenant.id, master_id=master_uuid, slot_start=ws, slot_end=we)
-                    if conflict or not self._master_window_available(tenant, master_uuid, ws, we):
+                    if conflict or not self._master_window_available(
+                        tenant, master_uuid, ws, we
+                    ):
                         self.db.commit()
                         msg = "Это время недоступно у выбранного специалиста (закрыто или занято). Выберите другое время."
                         return [{
@@ -1360,7 +1390,10 @@ class DialogService:
             self.db.commit()
             return [{
                 "chat_id": chat_id, "user_id": max_user_id,
-                "text": "Не удалось создать заявку. Попробуйте ещё раз или выберите другое время.",
+                "text": (
+                    "Не удалось создать заявку. "
+                    "Попробуйте ещё раз или выберите другое время."
+                ),
                 "attachments": [self._kb([[("Меню", "/menu")]])],
             }]
         self.customers.upsert(
